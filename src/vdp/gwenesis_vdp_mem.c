@@ -592,8 +592,15 @@ void gwenesis_vdp_dma_m68k()
 /* Read a 16-bit word from the M68K address space for DMA purposes.
  * Uses the memory_map table so SSF2/mirror/QuackShot base pointers are honoured
  * without any conditional branches. */
+#ifdef GWENESIS_MCD
+/* Mega-CD: Word-RAM in 1M mode has handlers (cell image area). */
+#define DMA_READ16(addr) ({ \
+    cpu_memory_map *m_ = &m68k.memory_map[((addr) >> 16) & 0xFF]; \
+    m_->read16 ? m_->read16((addr) & 0xFFFFFF) : *(uint16 *)(m_->base + ((addr) & 0xFFFF)); })
+#else
 #define DMA_READ16(addr) \
     *(uint16 *)(m68k.memory_map[((addr) >> 16) & 0xFF].base + ((addr) & 0xFFFF))
+#endif
 
     /* Source is 68K RAM */
     if ( src_addr & 0x800000) {
@@ -656,6 +663,15 @@ void gwenesis_vdp_dma_m68k()
 
     /* source is 68K ROM */
     } else {
+#ifdef GWENESIS_MCD
+      /* Mega-CD Word-RAM ($200000-$3FFFFF) is read with one word of delay:
+       * the VDP first writes what was on the bus, and the last source word
+       * is dropped (Genesis Plus GX vdp_ctrl.c). */
+      if ((src_addr & 0xE00000) == 0x200000 && dma_length > 1) {
+        address_reg += REG15_DMA_INCREMENT;
+        dma_length--;
+      }
+#endif
 
      // unsigned int dma_source_address = (dma_source_high | dma_source_low) << 1; 
 

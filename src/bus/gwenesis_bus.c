@@ -1295,8 +1295,21 @@ static void cart_time_w16_ssf2_sram(unsigned int address, unsigned int value)
 /* ============================================================================
  *  0xA1xxxx dispatcher handlers — zero conditional branches for mapper dispatch
  * ========================================================================== */
+#ifdef GWENESIS_MCD
+/* Mega-CD: $A12000-$A120FF are the main CPU's Mega-CD registers
+ * (megacd-retro-go-sd src/cd/mcd_main.c, from Genesis Plus GX). */
+extern unsigned int mcd_main_read8(unsigned int address);
+extern unsigned int mcd_main_read16(unsigned int address);
+extern void mcd_main_write8(unsigned int address, unsigned int data);
+extern void mcd_main_write16(unsigned int address, unsigned int data);
+#define MCD_A120(address) (((address) & 0xFF00) == 0x2000)
+#endif
+
 static unsigned int mmap_a1_read8(unsigned int address)
 {
+#ifdef GWENESIS_MCD
+  if (MCD_A120(address)) return mcd_main_read8(address);
+#endif
   /* 0xA130F0-0xA130F1: SRAM control register read (not used on SEGA SSF) */
   if (gwenesis_sram_enabled && !gwenesis_eeprom_enabled && !gwenesis_ssf2_extended
       && (address & 0xFFFF00) == 0xA13000
@@ -1310,6 +1323,9 @@ static unsigned int mmap_a1_read8(unsigned int address)
 }
 static unsigned int mmap_a1_read16(unsigned int address)
 {
+#ifdef GWENESIS_MCD
+  if (MCD_A120(address)) return mcd_main_read16(address);
+#endif
   if (gwenesis_sram_enabled && !gwenesis_eeprom_enabled && !gwenesis_ssf2_extended
       && (address & 0xFFFF00) == 0xA13000
       && (address & 0xFF) >= 0xF0 && (address & 0xFF) <= 0xF1)
@@ -1322,6 +1338,9 @@ static unsigned int mmap_a1_read16(unsigned int address)
 }
 static void mmap_a1_write8(unsigned int address, unsigned int value)
 {
+#ifdef GWENESIS_MCD
+  if (MCD_A120(address)) { mcd_main_write8(address, value); return; }
+#endif
   if ((address & 0xFFFF00) == 0xA13000) {
     cart_time_w8(address, value);
     return;
@@ -1333,6 +1352,9 @@ static void mmap_a1_write8(unsigned int address, unsigned int value)
 }
 static void mmap_a1_write16(unsigned int address, unsigned int value)
 {
+#ifdef GWENESIS_MCD
+  if (MCD_A120(address)) { mcd_main_write16(address, value); return; }
+#endif
   if ((address & 0xFFFF00) == 0xA13000) {
     cart_time_w16(address, value);
     return;
