@@ -424,7 +424,18 @@ void load_cartridge()
     gwenesis_rom_info_t info;
 
     // Clear all volatile memory
+#ifdef CPU68K
+    /* cpu68k puts its hot handlers in ITCM and reads a long in one access:
+     * the RAM goes to RAM_EMU (cached), with slack after it so a long at
+     * $xxFFFE stays in bounds. DTCM is full with the YM2612 tables. The RAM
+     * macros (cpu68k's m68k.h) go through the pointer. */
+    {
+      static unsigned char cpu68k_m68k_ram[MAX_RAM_SIZE + 4] __attribute__((aligned(8)));
+      M68K_RAM = cpu68k_m68k_ram;
+    }
+#else
     M68K_RAM = itc_malloc(MAX_RAM_SIZE); // M68K RAM 
+#endif
     memset(M68K_RAM, 0, MAX_RAM_SIZE);
     memset(ZRAM, 0, MAX_Z80_RAM_SIZE);
 
@@ -656,6 +667,17 @@ static unsigned int mmap_a1_read8(unsigned int address);
 static unsigned int mmap_a1_read16(unsigned int address);
 static void         mmap_a1_write8(unsigned int address, unsigned int value);
 static void         mmap_a1_write16(unsigned int address, unsigned int value);
+
+#ifdef CPU68K
+/* The Thumb-2 68000 core (cpu68k) reads and writes ROM and RAM pages
+ * directly; it learns which pages those are from here, the only place that
+ * knows the handlers. Called after every change to the memory_map. */
+#include "cpu68k.h"
+static void gwenesis_bus_cpu68k_sync(void);
+#define CPU68K_SYNC() gwenesis_bus_cpu68k_sync()
+#else
+#define CPU68K_SYNC() do { } while (0)
+#endif
 
 /* Forward declarations for memory_map update helpers */
 void gwenesis_bus_ssf2_update_memory_map(void);
@@ -980,6 +1002,7 @@ void gwenesis_bus_ssf2_update_memory_map(void)
       m68k.memory_map[idx].base = (unsigned char *)ROM_DATA + phys_base + ((unsigned int)page << 16);
     }
   }
+  CPU68K_SYNC();
 }
 
 /* ============================================================================
@@ -1007,6 +1030,7 @@ void gwenesis_bus_sram_update_memory_map(void)
       m68k.memory_map[p].write16 = mmap_rom_write16;
     }
   }
+  CPU68K_SYNC();
 }
 
 /* ============================================================================
@@ -1153,7 +1177,25 @@ void gwenesis_bus_init_memory_map(void)
     m68k.memory_map[i].write8  = mmap_ram_write8;
     m68k.memory_map[i].write16 = mmap_ram_write16;
   }
+  CPU68K_SYNC();
 }
+
+#ifdef CPU68K
+static void gwenesis_bus_cpu68k_sync(void)
+{
+  int i;
+  for (i = 0; i < 0x100; i++) {
+    const cpu_memory_map *m = &m68k.memory_map[i];
+    int rom = m->read8 == mmap_rom_read8 && m->read16 == mmap_rom_read16;
+    int ram_rd = m->read8 == mmap_ram_read8 && m->read16 == mmap_ram_read16;
+    int ram_wr = m->write8 == mmap_ram_write8 && m->write16 == mmap_ram_write16;
+    int plain_rd = !m->read8 && !m->read16;
+    int plain_wr = !m->write8 && !m->write16;
+    cpu68k_set_page(i, (ram_rd || ram_wr) ? M68K_RAM : m->base,
+                    rom || ram_rd || plain_rd, ram_wr || plain_wr);
+  }
+}
+#endif
 
 /* ============================================================================
  *  0xA13000 cart register handler — installed as function pointer at init.
