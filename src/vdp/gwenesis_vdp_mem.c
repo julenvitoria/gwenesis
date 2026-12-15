@@ -967,10 +967,55 @@ void gwenesis_vdp_control_port_write(unsigned int value)
  *   Write an data value to mapped memory on specified address
  *
  ******************************************************************************/
+#ifdef GWENESIS_MCD
+/* VDP FIFO: during active display with the display on, the 68000 can only
+ * write the data port at the VDP's access slots (16 or 18 per line) and waits
+ * when the 4-entry FIFO is full. Mega-CD games time their two CPUs against
+ * this (Batman Returns' title clears VRAM by hand while the sub CPU loads PCM
+ * samples). Genesis Plus GX vdp_ctrl.c, vdp_68k_data_w_m5(). */
+#define FIFO_MCPL VDP_CYCLES_PER_LINE
+static const int fifo_timing_h32[] = {
+  230, 510, 810, 970, 1130, 1450, 1610, 1770, 2090, 2250, 2410, 2730, 2890, 3050, 3350, 3370,
+  FIFO_MCPL + 230, FIFO_MCPL + 510, FIFO_MCPL + 810, FIFO_MCPL + 970,
+  FIFO_MCPL + 1130, FIFO_MCPL + 1450, FIFO_MCPL + 1610, FIFO_MCPL + 1770,
+  FIFO_MCPL + 2090, FIFO_MCPL + 2250, FIFO_MCPL + 2410, FIFO_MCPL + 2730 };
+static const int fifo_timing_h40[] = {
+  352, 820, 948, 1076, 1332, 1460, 1588, 1844, 1972, 2100, 2356, 2484, 2612, 2868, 2996, 3124, 3364, 3380,
+  FIFO_MCPL + 352, FIFO_MCPL + 820, FIFO_MCPL + 948, FIFO_MCPL + 1076,
+  FIFO_MCPL + 1332, FIFO_MCPL + 1460, FIFO_MCPL + 1588, FIFO_MCPL + 1844,
+  FIFO_MCPL + 1972, FIFO_MCPL + 2100, FIFO_MCPL + 2356, FIFO_MCPL + 2484 };
+unsigned int gwenesis_vdp_fifo_cycles[4];   /* read-out cycle of each FIFO entry (frame-relative) */
+static int fifo_w_idx;
+
+static inline void vdp_fifo_wait(void)
+{
+  if ((gwenesis_vdp_status & STATUS_VBLANK) || !REG1_DISP_ENABLED)
+    return;
+  int cycles = (int)m68k.cycles;
+  if (cycles < (int)gwenesis_vdp_fifo_cycles[(fifo_w_idx + 3) & 3]) {
+    /* FIFO full: the 68000 waits for the oldest entry */
+    if (cycles < (int)gwenesis_vdp_fifo_cycles[fifo_w_idx])
+      m68k.cycles = ((gwenesis_vdp_fifo_cycles[fifo_w_idx] + 6) / 7) * 7;
+    cycles = gwenesis_vdp_fifo_cycles[(fifo_w_idx + 3) & 3];
+  }
+  const int *t = REG12_MODE_H40 ? fifo_timing_h40 : fifo_timing_h32;
+  int slot = 0;
+  cycles -= system_clock;
+  while (cycles >= t[slot]) slot++;
+  /* VRAM takes two slots per word (byte access) */
+  int byte_access = ((code_reg & 0x0F) < 0x03);
+  gwenesis_vdp_fifo_cycles[fifo_w_idx] = system_clock + t[slot + byte_access];
+  fifo_w_idx = (fifo_w_idx + 1) & 3;
+}
+#endif
+
 static inline __attribute__((always_inline))
 void gwenesis_vdp_write_data_port_16(unsigned int value)
 {
       vdpm_log(__FUNCTION__,"%04x",value);
+#ifdef GWENESIS_MCD
+    vdp_fifo_wait();
+#endif
 
     command_word_pending = 0;
 
@@ -1086,8 +1131,17 @@ unsigned int gwenesis_vdp_read_memory_16(unsigned int address)
     
     if (address < 0X4)
       return gwenesis_vdp_read_data_port_16();
-    else if (address < 0x8)
+    else if (address < 0x8) {
+#ifdef GWENESIS_MCD
+      /* Bits 15-10 are not driven by the VDP: they read back the 68000's
+       * prefetched opcode (Genesis Plus GX mem68k.c). Snatcher's VINT handler
+       * tests bit 11 ("btst #3,$C00004") and never leaves on a fixed 0x3C00. */
+      const unsigned char *b_ = m68k.memory_map[(m68k.pc >> 16) & 0xff].base;
+      if (b_)
+        return (status_register_r() & 0x03FF) | (*(const unsigned short *)(b_ + (m68k.pc & 0xffff)) & 0xFC00);
+#endif
       return status_register_r();
+    }
     else if (address < 0x10) /* 0x08-0x0F : HV counter mirrors */
       return gwenesis_vdp_hvcounter();
     else 
