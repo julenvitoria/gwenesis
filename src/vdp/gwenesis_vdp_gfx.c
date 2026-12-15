@@ -154,15 +154,20 @@ void gwenesis_vdp_set_buffer(unsigned short *ptr_screen_buffer)
 #ifdef GWENESIS_LUT8
 /* 8-bit indexed output (the LCD's LUT8 mode; the Mega-CD core needs the RAM
  * it frees). A colour c of CRAM (0-63) is drawn as index
- *   normal    = (c & 0x1f) | (c & 0x20) << 1
- *   shadow    = normal | 0x20      (also the firmware's "darken" bit: the
- *                                   pause menu dims the game into shadow)
- *   highlight = normal | 0x80, its darkened twin highlight | 0x20
- * and gwenesis_vdp_lut8_clut() fills the 256 colours from CRAM, but for
- * LUT8_BLACK (the darkened highlight of colour 63: borders, display off).
- * One palette
- * per frame: CRAM changes in the middle of a frame show with the colours
- * the frame ends with. A non-NULL 8-bit buffer selects this output. */
+ *   normal    = c                  (0x00-0x3f)
+ *   highlight = c | 0x40           (0x40-0x7f)
+ *   shadow    = c | 0x80           (0x80-0xbf)
+ * gwenesis_vdp_lut8_clut() fills normal and highlight from CRAM: the port
+ * uploads those 128 (lcd_set_clut(clut, 128)) and the firmware makes the
+ * darkened twins at 128+i itself, which serve as the shadow colours. A
+ * 128-colour CLUT keeps the firmware's darkening a table lookup (with 256
+ * it searched the nearest colour for each entry on every upload). The
+ * clut still gets exact shadows at 0x80-0xbf, for a PC dump.
+ * The overlay theme of the firmware (fps, menus) uses 0x40-0x48 while it is
+ * drawn: the highlights of colours 0-8. LUT8_BLACK (the highlight of colour
+ * 63) is always black: borders, display off. One palette per frame: CRAM
+ * changes in the middle of a frame show with the colours the frame ends
+ * with. A non-NULL 8-bit buffer selects this output. */
 static uint8_t *screen_buffer8;
 #define LUT8_BLACK GWENESIS_LUT8_BLACK
 void gwenesis_vdp_set_buffer8(uint8_t *ptr)
@@ -173,7 +178,7 @@ void gwenesis_vdp_set_buffer8(uint8_t *ptr)
 static inline uint8_t lut8_normal(unsigned c)
 {
     c &= 0x3f;
-    return (c & 0x1f) | ((c & 0x20) << 1);
+    return c;
 }
 
 void gwenesis_vdp_lut8_clut(unsigned int clut[256])
@@ -185,12 +190,12 @@ void gwenesis_vdp_lut8_clut(unsigned int clut[256])
         unsigned n = lut8_normal(c);
 #define LUT8_RGB(R, G, B) (((unsigned)(R) << 16) | ((unsigned)(G) << 8) | (unsigned)(B))
         clut[n]        = LUT8_RGB(r * 255 / 7, g * 255 / 7, b * 255 / 7);
-        clut[n | 0x20] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
-        clut[n | 0x80] = LUT8_RGB((7 + r) * 255 / 14, (7 + g) * 255 / 14, (7 + b) * 255 / 14);
-        clut[n | 0xa0] = LUT8_RGB((7 + r) * 255 / 28, (7 + g) * 255 / 28, (7 + b) * 255 / 28);
+        clut[n | 0x80] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
+        clut[n | 0x40] = LUT8_RGB((7 + r) * 255 / 14, (7 + g) * 255 / 14, (7 + b) * 255 / 14);
+        clut[n | 0xc0] = 0;
 #undef LUT8_RGB
     }
-    clut[LUT8_BLACK] = 0;
+    clut[LUT8_BLACK] = clut[LUT8_BLACK | 0x80] = 0;
 }
 
 /* one rendered line (render_buffer / sprite_buffer) to the 8-bit screen; H32
@@ -206,12 +211,12 @@ static void lut8_output(int line, const uint8_t *pb, const uint8_t *ps)
             uint8_t plane = pb[x], sprite = ps[x];
             if ((plane & 0xC0) < (sprite & 0xC0)) {
                 switch (sprite & 0x3F) {
-                case 0x3E: dst[x] = lut8_normal(plane) | 0x80; break;  /* highlight */
-                case 0x3F: dst[x] = lut8_normal(plane) | 0x20; break;  /* shadow */
+                case 0x3E: dst[x] = lut8_normal(plane) | 0x40; break;  /* highlight */
+                case 0x3F: dst[x] = lut8_normal(plane) | 0x80; break;  /* shadow */
                 default:   dst[x] = lut8_normal(sprite); break;
                 }
             } else {
-                dst[x] = lut8_normal(plane) | ((plane & PIXATTR_HIPRI) ? 0 : 0x20);
+                dst[x] = lut8_normal(plane) | ((plane & PIXATTR_HIPRI) ? 0 : 0x80);
             }
         }
     } else {

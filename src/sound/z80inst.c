@@ -93,7 +93,7 @@ void z80_pulse_reset() {
 }
 static int current_timeslice = 0;
 
-void z80_run(int target) {
+static void z80_run_body(int target) {
 
   // we are in advance,nothind to do
 current_timeslice = 0;
@@ -114,6 +114,14 @@ current_timeslice = 0;
 
   zclk = target - rem * Z80_FREQ_DIVISOR;
 }
+#include "mcd_prof.h"
+void z80_run(int target)
+{
+  PROF_ENTER(PROF_Z80);
+  z80_run_body(target);
+  PROF_LEAVE();
+}
+
 
 void z80_sync(void) {
   /*

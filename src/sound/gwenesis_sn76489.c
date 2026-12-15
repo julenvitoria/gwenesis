@@ -214,7 +214,7 @@ static inline void gwenesis_SN76489_Update(INT16 *buffer, int length)
 }
 /* SN76589 execution */
 extern int scan_line;
-void gwenesis_SN76489_run(int target) {
+static void gwenesis_SN76489_run_body(int target) {
  
 if ( sn76489_clock >= target) return;
 
@@ -227,6 +227,14 @@ if ( sn76489_clock >= target) return;
     sn76489_index = sn76489_prev_index;
   }
 }
+#include "mcd_prof.h"
+void gwenesis_SN76489_run(int target)
+{
+  PROF_ENTER(PROF_PSG);
+  gwenesis_SN76489_run_body(target);
+  PROF_LEAVE();
+}
+
 void gwenesis_SN76489_Write(int data, int target)
 {
   if (GWENESIS_AUDIO_ACCURATE == 1)

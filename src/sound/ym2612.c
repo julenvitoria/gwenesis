@@ -2397,7 +2397,7 @@ void YM2612Config(int type)
 
 #ifdef TARGET_GNW
 
-void ym2612_run(int target)
+static void ym2612_run_body(int target)
 {
   if (ym2612_clock >= target)
     return;
@@ -2412,6 +2412,14 @@ void ym2612_run(int target)
     ym2612_index = ym2612_prev_index;
   }
 }
+#include "mcd_prof.h"
+void ym2612_run(int target)
+{
+  PROF_ENTER(PROF_FM);
+  ym2612_run_body(target);
+  PROF_LEAVE();
+}
+
 
 /* Row index 0..7 into ym2612.OPN.ST.dt_tab for SLOT->DT (same scaling as YM2612SaveContext). */
 static uint8_t ym2612_encode_dt_index(const FM_SLOT *slot)
