@@ -346,7 +346,32 @@ byte RdZ80(register word Addr) {
 
     case 2: /* $4000-$5FFF: YM2612 */
     {
+#ifdef Z80_IDLE_SKIP
+      /* A sound driver waiting for a timer reads the status in a short loop
+         (Sonic CD's: call, call, ld a,(4000h), bit 1,a, jr z). The third
+         such read from the same place with no flag set skips the Z80 to
+         the timer (at most to the end of this run): only a timer changes
+         what it reads, and the 68000 reaches it through a bus request, which
+         stops it anyway. */
+      int now = zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR);
+      byte st = YM2612Read(now);
+      static word idle_pc;
+      static int idle_at, idle_hits;
+      if (!(st & 3) && cpu.PC.W == idle_pc && now > idle_at && now - idle_at < 600 * Z80_FREQ_DIVISOR) {
+        if (++idle_hits >= 2) {
+          extern int ym2612_cycles_to_flag(void);
+          int m = ym2612_cycles_to_flag();
+          int z = m < 0 ? cpu.ICount : m / Z80_FREQ_DIVISOR;
+          if (z > cpu.ICount) z = cpu.ICount;
+          if (z > 0) cpu.ICount -= z;
+        }
+      } else idle_hits = 0;
+      idle_pc = cpu.PC.W;
+      idle_at = zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR);   /* (after any skip) */
+      return st;
+#else
       return YM2612Read(zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR));
+#endif
     }
 
     case 3: /* $6000-$7FFF: bank register / PSG (write-only), open bus on read */

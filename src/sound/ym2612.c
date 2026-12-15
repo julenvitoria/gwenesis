@@ -2183,6 +2183,19 @@ unsigned int YM2612Read(void)
   return ym2612.OPN.ST.status & 0xff;
 }
 
+/* master cycles until a timer sets an enabled status flag (-1: none will).
+   For the Z80's idle skip (z80inst.c). */
+int ym2612_cycles_to_flag(void)
+{
+  int n = 0x7fffffff;
+  if ((ym2612.OPN.ST.mode & 0x05) == 0x05 && !(ym2612.OPN.ST.status & 1) && ym2612.OPN.ST.TAC > 0 && ym2612.OPN.ST.TAC < n)
+    n = ym2612.OPN.ST.TAC;
+  if ((ym2612.OPN.ST.mode & 0x0A) == 0x0A && !(ym2612.OPN.ST.status & 2) && ym2612.OPN.ST.TBC > 0 && ym2612.OPN.ST.TBC < n)
+    n = ym2612.OPN.ST.TBC;
+  if (n == 0x7fffffff) return -1;
+  return n * ym2612.divisor;
+}
+
 #ifdef YM2612_SILENT_FAST
 unsigned ym2612_silent_runs;   /* debug count */
 /* all 24 operators in EG_OFF (fully attenuated) */
@@ -2283,6 +2296,16 @@ void YM2612Update(int *buffer, int length)
   }
 #endif
 
+#ifdef YM2612_SILENT_FAST
+  /* channels with an operator on; one off now stays off for this run (only a
+     register write keys it on, and writes run the chip up to them first) */
+  unsigned int active = 0;
+  for (int c = 0; c < 6; c++)
+    for (int o = 0; o < 4; o++)
+      if (ym2612.CH[c].SLOT[o].state != EG_OFF) { active |= 1u << c; break; }
+  if (ym2612.OPN.SL3.key_csm || (ym2612.OPN.ST.mode & 0xC0) == 0x80) active = 0x3f;
+#endif
+
   /* buffering */
   for(i=0; i<length ; i++)
   {
@@ -2298,6 +2321,19 @@ void YM2612Update(int *buffer, int length)
     update_ssg_eg_channels(&ym2612.CH[0]);
 
     /* calculate FM */
+#ifdef YM2612_SILENT_FAST
+    {
+      /* a channel with every operator off outputs nothing: only its feedback
+         and MEM history move (phases restart at key on) */
+      int nch = ym2612.dacen ? 5 : 6;
+      if (ym2612.dacen) out_fm[5] = ym2612.dacout;
+      for (int c = 0; c < nch; c++) {
+        FM_CH *CH = &ym2612.CH[c];
+        if (active & (1u << c)) chan_calc(CH, 1);
+        else { CH->op1_out[0] = CH->op1_out[1]; CH->op1_out[1] = 0; CH->mem_value = 0; }
+      }
+    }
+#else
     if (!ym2612.dacen)
     {
       chan_calc(&ym2612.CH[0],6);
@@ -2308,6 +2344,7 @@ void YM2612Update(int *buffer, int length)
       out_fm[5] = ym2612.dacout;
       chan_calc(&ym2612.CH[0],5);
     }
+#endif
 
     /* advance LFO */
     advance_lfo();
