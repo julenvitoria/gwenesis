@@ -1004,10 +1004,17 @@ static inline void vdp_fifo_wait(void)
   const int *t = REG12_MODE_H40 ? fifo_timing_h40 : fifo_timing_h32;
   int slot = 0;
   cycles -= system_clock;
+  /* the 68000 may be lines ahead of the VDP (after a long wait): find the slot
+     in the line it is on. The table only covers one line and the next's start;
+     searching past it read whatever followed it (on the console, code in flash:
+     a huge time, and the 68000 stopped for good -- Sonic CD's first level). */
+  int line_off = 0;
+  if (cycles < 0) cycles = 0;
+  else if (cycles >= FIFO_MCPL) { line_off = (cycles / FIFO_MCPL) * FIFO_MCPL; cycles -= line_off; }
   while (cycles >= t[slot]) slot++;
   /* VRAM takes two slots per word (byte access) */
   int byte_access = ((code_reg & 0x0F) < 0x03);
-  gwenesis_vdp_fifo_cycles[fifo_w_idx] = system_clock + t[slot + byte_access];
+  gwenesis_vdp_fifo_cycles[fifo_w_idx] = system_clock + line_off + t[slot + byte_access];
   fifo_w_idx = (fifo_w_idx + 1) & 3;
 }
 #endif

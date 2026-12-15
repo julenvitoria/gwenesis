@@ -239,6 +239,8 @@ void z80_irq_line(unsigned int value)
 
 }
 
+unsigned z80_dbg_state(void) { return cpu.PC.W | (bus_ack << 16) | (reset << 17); }   /* host debug */
+
 #if 0
 
 word z80_get_reg(int reg_i) {
