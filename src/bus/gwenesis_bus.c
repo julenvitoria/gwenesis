@@ -435,7 +435,7 @@ void load_cartridge()
     {
       extern void *gwenesis_mcd_calloc(size_t n, size_t size);
       static unsigned char *ram;
-      if (!ram) ram = gwenesis_mcd_calloc(1, MAX_RAM_SIZE + 4);
+      if (!ram) ram = M68K_RAM ? M68K_RAM : gwenesis_mcd_calloc(1, MAX_RAM_SIZE + 4);   /* (the port may have allocated it first) */
       M68K_RAM = ram;
     }
 #elif defined(CPU68K)

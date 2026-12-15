@@ -335,6 +335,9 @@ word LoopZ80(register Z80 *R)
     return 0;
 }
 
+#ifdef Z80_IDLE_SKIP
+unsigned z80_dbg_ymreads, z80_dbg_skips;   /* (host statistics) */
+#endif
 byte RdZ80(register word Addr) {
   switch((Addr >> 13) & 7)
   {
@@ -349,24 +352,27 @@ byte RdZ80(register word Addr) {
 #ifdef Z80_IDLE_SKIP
       /* A sound driver waiting for a timer reads the status in a short loop
          (Sonic CD's: call, call, ld a,(4000h), bit 1,a, jr z). The third
-         such read from the same place with no flag set skips the Z80 to
+         such read from the same place, reading the same, skips the Z80 to
          the timer (at most to the end of this run): only a timer changes
          what it reads, and the 68000 reaches it through a bus request, which
          stops it anyway. */
       int now = zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR);
+      z80_dbg_ymreads++;
       byte st = YM2612Read(now);
       static word idle_pc;
       static int idle_at, idle_hits;
-      if (!(st & 3) && cpu.PC.W == idle_pc && now > idle_at && now - idle_at < 600 * Z80_FREQ_DIVISOR) {
+      static byte idle_st;
+      if (st == idle_st && cpu.PC.W == idle_pc && now > idle_at && now - idle_at < 600 * Z80_FREQ_DIVISOR) {
         if (++idle_hits >= 2) {
           extern int ym2612_cycles_to_flag(void);
           int m = ym2612_cycles_to_flag();
           int z = m < 0 ? cpu.ICount : m / Z80_FREQ_DIVISOR;
           if (z > cpu.ICount) z = cpu.ICount;
-          if (z > 0) cpu.ICount -= z;
+          if (z > 0) { z80_dbg_skips++; cpu.ICount -= z; }
         }
       } else idle_hits = 0;
       idle_pc = cpu.PC.W;
+      idle_st = st;
       idle_at = zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR);   /* (after any skip) */
       return st;
 #else
