@@ -64,7 +64,10 @@ void vdpm_log(const char *subs, const char *fmt, ...) {
 /* Setup VDP Memories */
 
 
-#ifdef TARGET_GNW
+#if defined(TARGET_GNW) && defined(GWENESIS_MCD)
+  /* Mega-CD: the platform sets VRAM (64 KB) before the first frame */
+  unsigned char* VRAM;
+#elif defined(TARGET_GNW)
   static uint8_t vram[1024*64] __attribute__((aligned(4)));
   unsigned char* VRAM = vram;
 #else

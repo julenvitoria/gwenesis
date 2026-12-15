@@ -130,6 +130,11 @@ void gwenesis_vdp_write_memory_16(unsigned int address, unsigned int value);
 
 void gwenesis_vdp_set_buffers(unsigned char *screen_buffer, unsigned char *scaled_buffer);
 void gwenesis_vdp_set_buffer(unsigned short *ptr_screen_buffer);
+#ifdef GWENESIS_LUT8
+void gwenesis_vdp_set_buffer8(unsigned char *ptr);   /* non-NULL: 8-bit indexed output */
+void gwenesis_vdp_lut8_clut(unsigned int clut[256]);
+#define GWENESIS_LUT8_BLACK 0xff   /* always black: for the borders */
+#endif
 void gwenesis_vdp_render_line(int line);
 void gwenesis_vdp_latch_line_scroll(int line);
 

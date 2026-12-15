@@ -151,6 +151,79 @@ void gwenesis_vdp_set_buffer(unsigned short *ptr_screen_buffer)
     screen_buffer = ptr_screen_buffer;
 }
 
+#ifdef GWENESIS_LUT8
+/* 8-bit indexed output (the LCD's LUT8 mode; the Mega-CD core needs the RAM
+ * it frees). A colour c of CRAM (0-63) is drawn as index
+ *   normal    = (c & 0x1f) | (c & 0x20) << 1
+ *   shadow    = normal | 0x20      (also the firmware's "darken" bit: the
+ *                                   pause menu dims the game into shadow)
+ *   highlight = normal | 0x80, its darkened twin highlight | 0x20
+ * and gwenesis_vdp_lut8_clut() fills the 256 colours from CRAM, but for
+ * LUT8_BLACK (the darkened highlight of colour 63: borders, display off).
+ * One palette
+ * per frame: CRAM changes in the middle of a frame show with the colours
+ * the frame ends with. A non-NULL 8-bit buffer selects this output. */
+static uint8_t *screen_buffer8;
+#define LUT8_BLACK GWENESIS_LUT8_BLACK
+void gwenesis_vdp_set_buffer8(uint8_t *ptr)
+{
+    screen_buffer8 = ptr;
+}
+
+static inline uint8_t lut8_normal(unsigned c)
+{
+    c &= 0x3f;
+    return (c & 0x1f) | ((c & 0x20) << 1);
+}
+
+void gwenesis_vdp_lut8_clut(unsigned int clut[256])
+{
+    extern unsigned short CRAM[];
+    for (unsigned c = 0; c < 64; c++) {
+        unsigned v = CRAM[c];
+        unsigned r = (v >> 1) & 7, g = (v >> 5) & 7, b = (v >> 9) & 7;
+        unsigned n = lut8_normal(c);
+#define LUT8_RGB(R, G, B) (((unsigned)(R) << 16) | ((unsigned)(G) << 8) | (unsigned)(B))
+        clut[n]        = LUT8_RGB(r * 255 / 7, g * 255 / 7, b * 255 / 7);
+        clut[n | 0x20] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
+        clut[n | 0x80] = LUT8_RGB((7 + r) * 255 / 14, (7 + g) * 255 / 14, (7 + b) * 255 / 14);
+        clut[n | 0xa0] = LUT8_RGB((7 + r) * 255 / 28, (7 + g) * 255 / 28, (7 + b) * 255 / 28);
+#undef LUT8_RGB
+    }
+    clut[LUT8_BLACK] = 0;
+}
+
+/* one rendered line (render_buffer / sprite_buffer) to the 8-bit screen; H32
+ * is stretched to 320 pixels (nearest: one column in four twice) */
+static void lut8_output(int line, const uint8_t *pb, const uint8_t *ps)
+{
+    uint8_t px[320];
+    uint8_t *out = &screen_buffer8[line * SCREEN_WIDTH];
+    uint8_t *dst = (screen_width == 320) ? out : px;
+
+    if (MODE_SHI) {
+        for (int x = 0; x < screen_width; x++) {
+            uint8_t plane = pb[x], sprite = ps[x];
+            if ((plane & 0xC0) < (sprite & 0xC0)) {
+                switch (sprite & 0x3F) {
+                case 0x3E: dst[x] = lut8_normal(plane) | 0x80; break;  /* highlight */
+                case 0x3F: dst[x] = lut8_normal(plane) | 0x20; break;  /* shadow */
+                default:   dst[x] = lut8_normal(sprite); break;
+                }
+            } else {
+                dst[x] = lut8_normal(plane) | ((plane & PIXATTR_HIPRI) ? 0 : 0x20);
+            }
+        }
+    } else {
+        for (int x = 0; x < screen_width; x++)
+            dst[x] = lut8_normal(pb[x]);
+    }
+    if (screen_width != 320)
+        for (int x = 0; x < 320; x++)
+            out[x] = px[x * 4 / 5];
+}
+#endif
+
 /******************************************************************************
  *
  *  Draw  Sprite character /8pixels in row
@@ -1108,6 +1181,26 @@ void gwenesis_vdp_render_line(int line)
   if (line >= (REG1_PAL ? 240 : 224))
     return;
 
+
+#ifdef GWENESIS_LUT8
+  if (screen_buffer8) {
+    if (REG0_DISABLE_DISPLAY || REG1_DISP_ENABLED == 0) {
+      /* black, or the background colour */
+      memset(&screen_buffer8[line * SCREEN_WIDTH], REG0_DISABLE_DISPLAY ? LUT8_BLACK : lut8_normal(0), SCREEN_WIDTH);
+      return;
+    }
+    if (MODE_SHI)
+      memset(&sprite_buffer[PIX_OVERFLOW], 0, 320);
+    draw_line_b(line);
+    draw_line_aw(line);
+    if (MODE_SHI)
+      draw_sprites(line);
+    else
+      draw_sprites_over_planes(line);
+    lut8_output(line, &render_buffer[PIX_OVERFLOW], &sprite_buffer[PIX_OVERFLOW]);
+    return;
+  }
+#endif
 
     #ifdef TARGET_GNW
   

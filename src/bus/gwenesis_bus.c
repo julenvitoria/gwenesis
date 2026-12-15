@@ -429,7 +429,16 @@ void load_cartridge()
     gwenesis_rom_info_t info;
 
     // Clear all volatile memory
-#ifdef CPU68K
+#if defined(GWENESIS_MCD)
+    /* Mega-CD: the platform says where the 68000 RAM goes (64 KB + 4 of
+     * slack, like the cpu68k array below) */
+    {
+      extern void *gwenesis_mcd_calloc(size_t n, size_t size);
+      static unsigned char *ram;
+      if (!ram) ram = gwenesis_mcd_calloc(1, MAX_RAM_SIZE + 4);
+      M68K_RAM = ram;
+    }
+#elif defined(CPU68K)
     /* cpu68k puts its hot handlers in ITCM and reads a long in one access:
      * the RAM goes to RAM_EMU (cached), with slack after it so a long at
      * $xxFFFE stays in bounds. DTCM is full with the YM2612 tables. The RAM
@@ -480,9 +489,15 @@ void load_cartridge()
     gwenesis_sram_odd_only = 0;
     gwenesis_sram_active   = 0;
     gwenesis_sram_write_protect = 0;
+#ifdef GWENESIS_MCD
+    /* Mega-CD: the "cartridge" is the BIOS, which has no SRAM; backup RAM lives
+       in the CD hardware. Not allocating also keeps the 64 KB out of AHB. */
+    GWENESIS_SRAM = NULL;
+#else
     GWENESIS_SRAM = ahb_malloc(MAX_SRAM_SIZE);
     gwenesis_sram_detect_from_rom(&info);
     gwenesis_eeprom_autodetect(&info);
+#endif
 
     gwenesis_ssf2_detect(ROM_DATA_LENGTH);
  }
@@ -545,9 +560,15 @@ void load_cartridge(unsigned char *buffer, size_t size)
     gwenesis_sram_odd_only = 0;
     gwenesis_sram_active   = 0;
     gwenesis_sram_write_protect = 0;
+#ifdef GWENESIS_MCD
+    /* Mega-CD: the "cartridge" is the BIOS, which has no SRAM; backup RAM lives
+       in the CD hardware. Not allocating also keeps the 64 KB out of AHB. */
+    GWENESIS_SRAM = NULL;
+#else
     GWENESIS_SRAM = ahb_malloc(MAX_SRAM_SIZE);
     gwenesis_sram_detect_from_rom(&info);
     gwenesis_eeprom_autodetect(&info);
+#endif
 
     gwenesis_ssf2_detect((unsigned int)size);
 }
