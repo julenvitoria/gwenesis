@@ -117,6 +117,25 @@ int ExecZ80(register Z80 *R,register int RunCycles);
 int GetRunCyclesZ80(register Z80 *R);
 #endif
 
+#ifdef Z80_LOOP_SKIP
+/* A loop that changes nothing (a sound driver waiting for an interrupt or
+ * for a byte from the 68000): ExecZ80() watches for the PC to come back to
+ * where the run began with the same registers and the same memory, having
+ * touched only RAM. From there every turn is the same: it returns, with the
+ * cycles of a turn in period and the ones not run in left. The memory is
+ * known by a log of the bytes written (WrZ80 -> z80_loop_wr). */
+#define Z80_LOOP_LOG 16
+typedef struct
+{
+  int period, left;
+  int n;                        /* bytes in the log, -1: not watching */
+  int io;                       /* something else than RAM was touched */
+  word addr[Z80_LOOP_LOG];
+  byte was[Z80_LOOP_LOG];
+} z80_loop_t;
+extern z80_loop_t z80_loop;
+#endif
+
 /** IntZ80() *************************************************/
 /** This function will generate interrupt of given vector.  **/
 /*************************************************************/

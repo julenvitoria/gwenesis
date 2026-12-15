@@ -559,6 +559,61 @@ void gwenesis_vdp_dma_fill(unsigned short value)
 
 }
 
+#ifdef GWENESIS_MCD
+/* DMA to the VRAM, the usual kind: from memory that is read directly, to an
+ * even address, increment 2. Copies what it can in blocks (up to the end of
+ * the 64 KB of either side) and returns the words done; the caller's loop
+ * does the rest, if any. Same result as that loop: the VRAM, the SAT cache
+ * and the FIFO. */
+typedef uint16_t __attribute__((may_alias)) vdp_u16;
+typedef uint32_t __attribute__((may_alias, aligned(2))) vdp_u32;   /* (memcpy() is a call) */
+static int vdp_dma_vram_block(unsigned int src_addr, int length)
+{
+  int done = 0;
+  if (REG15_DMA_INCREMENT != 2 || (address_reg & 1)) return 0;
+  while (length > 0) {
+    const unsigned char *src;
+    unsigned int dst = address_reg & 0xFFFF, so = src_addr & 0xFFFF;
+    if (src_addr & 0x800000) {
+      src = M68K_RAM + so;
+    } else {
+      cpu_memory_map *m = &m68k.memory_map[(src_addr >> 16) & 0xFF];
+      if (m->read16) break;
+      src = m->base + so;
+    }
+    unsigned int bytes = (unsigned int)length * 2;
+    if (bytes > 0x10000 - so) bytes = 0x10000 - so;
+    if (bytes > 0x10000 - dst) bytes = 0x10000 - dst;
+    unsigned char *d = VRAM + dst;
+    unsigned int n = bytes;
+    for (; n >= 8; n -= 8, src += 8, d += 8) {   /* swap the bytes of each word */
+      uint32_t a = ((const vdp_u32 *)src)[0], b = ((const vdp_u32 *)src)[1];
+      a = ((a >> 8) & 0x00FF00FFu) | ((a & 0x00FF00FFu) << 8);
+      b = ((b >> 8) & 0x00FF00FFu) | ((b & 0x00FF00FFu) << 8);
+      ((vdp_u32 *)d)[0] = a;
+      ((vdp_u32 *)d)[1] = b;
+    }
+    for (; n; n -= 2, src += 2, d += 2) {
+      d[0] = src[1];
+      d[1] = src[0];
+    }
+    for (int i = bytes >= 8 ? 4 : (int)bytes / 2; i > 0; i--)   /* the last words */
+      push_fifo(*(const unsigned short *)(src - 2 * i));
+    /* the part in the sprite table */
+    {
+      unsigned int sat = REG5_SAT_ADDRESS, from = dst > sat ? dst : sat, to = dst + bytes;
+      if (to > sat + REG5_SAT_SIZE) to = sat + REG5_SAT_SIZE;
+      if (from < to) memcpy((unsigned char *)SAT_CACHE + (from - sat), VRAM + from, to - from);
+    }
+    address_reg += bytes;
+    src_addr += bytes;
+    length -= bytes / 2;
+    done += bytes / 2;
+  }
+  return done;
+}
+#endif
+
 /******************************************************************************
  *
  *   SEGA 315-5313 DMA M68K
@@ -611,6 +666,14 @@ void gwenesis_vdp_dma_m68k()
       switch (code_reg & 0xF) {
 
       case 0x1: // dest is VRAM
+#ifdef GWENESIS_MCD
+        {
+          int done = vdp_dma_vram_block(src_addr, dma_length);
+          src_addr += 2 * done;
+          dma_length -= done;
+        }
+        if (dma_length)
+#endif
         do {
           value = FETCH16RAM( src_addr );
           push_fifo(value);
@@ -682,6 +745,14 @@ void gwenesis_vdp_dma_m68k()
 
       case 0x1: // dest is VRAM
 
+#ifdef GWENESIS_MCD
+        {
+          int done = vdp_dma_vram_block(src_addr, dma_length);
+          src_addr += 2 * done;
+          dma_length -= done;
+        }
+        if (dma_length)
+#endif
         do {
           value = DMA_READ16(src_addr);
           push_fifo(value);
@@ -1011,7 +1082,12 @@ static inline void vdp_fifo_wait(void)
   int line_off = 0;
   if (cycles < 0) cycles = 0;
   else if (cycles >= FIFO_MCPL) { line_off = (cycles / FIFO_MCPL) * FIFO_MCPL; cycles -= line_off; }
+  /* (from the slot of the last write: they come in order within a line) */
+  static int last_slot;
+  slot = last_slot;
+  if (slot && cycles < t[slot - 1]) slot = 0;
   while (cycles >= t[slot]) slot++;
+  last_slot = slot;
   /* VRAM takes two slots per word (byte access) */
   int byte_access = ((code_reg & 0x0F) < 0x03);
   gwenesis_vdp_fifo_cycles[fifo_w_idx] = system_clock + line_off + t[slot + byte_access];
@@ -1037,8 +1113,18 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
         case 0x9:
             //vdpm_log(__FUNCTION__,"VRAM write : addr:%x increment:%d value:%04x",
              // address_reg, REG15_DMA_INCREMENT, value);
+#ifdef GWENESIS_MCD
+            if (!(address_reg & 1)) {   /* (a word, and the sprite table is even too) */
+              unsigned int a_ = address_reg & 0xFFFF, v_ = __builtin_bswap16(value);
+              *(vdp_u16 *)(VRAM + a_) = v_;
+              if (a_ - REG5_SAT_ADDRESS < REG5_SAT_SIZE)
+                *(vdp_u16 *)((unsigned char *)SAT_CACHE + (a_ - REG5_SAT_ADDRESS)) = v_;
+            } else
+#endif
+            {
             gwenesis_vdp_vram_write(address_reg& 0xFFFF, (value >> 8) & 0xFF);
             gwenesis_vdp_vram_write((address_reg^1)& 0xFFFF, (value)&0xFF);
+            }
             address_reg += REG15_DMA_INCREMENT;
             address_reg &= 0xFFFF;
 

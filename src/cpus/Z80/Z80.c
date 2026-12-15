@@ -528,6 +528,21 @@ void ResetZ80(Z80 *R)
 /** negative, and current register values in R.             **/
 /*************************************************************/
 #ifdef EXECZ80
+#ifdef Z80_LOOP_SKIP
+#include <string.h>
+#include <stddef.h>
+z80_loop_t z80_loop = { 0, 0, -1 };
+#define Z80_REGS_SIZE (offsetof(Z80, R) + 1)
+
+static int z80_loop_same(const Z80 *R, const Z80 *Was)
+{
+  if (memcmp(R, Was, Z80_REGS_SIZE)) return 0;
+  for (int i = 0; i < z80_loop.n; i++)
+    if (Z80_RAM[0][z80_loop.addr[i]] != z80_loop.was[i]) return 0;
+  return 1;
+}
+#endif
+
 int GetRunCyclesZ80(register Z80 *R)
 {
   return(R->ICount - R->RunCycles);
@@ -537,11 +552,39 @@ int ExecZ80(register Z80 *R,register int RunCycles)
   register byte I;
   register pair J;
   R->RunCycles = R->ICount;
+#ifdef Z80_LOOP_SKIP
+  int Anchor = 0x10000, Turns = 0;
+  Z80 Was;
+  if (RunCycles >= 600 && R->IRequest == INT_NONE && !(R->IFF & (IFF_EI | IFF_HALT)))
+  {
+    Anchor = R->PC.W;
+    memcpy(&Was, R, Z80_REGS_SIZE);
+    z80_loop.n = 0;
+    z80_loop.io = 0;
+  }
+#endif
 
   for(R->ICount=RunCycles;;)
   {
     while(R->ICount>0)
     {
+#ifdef Z80_LOOP_SKIP
+      if (R->PC.W == Anchor && R->ICount != RunCycles)
+      {
+        if (!z80_loop.io && z80_loop_same(R, &Was))
+        {
+          z80_loop.n = -1;
+          z80_loop.period = RunCycles - R->ICount;
+          z80_loop.left = R->ICount;
+          return 0;
+        }
+        if (z80_loop.io || ++Turns == 8)
+        {
+          Anchor = 0x10000;
+          z80_loop.n = -1;
+        }
+      }
+#endif
 #ifdef DEBUG
       /* Turn tracing on when reached trap address */
       if(R->PC.W==R->Trap) R->Trace=1;
@@ -580,6 +623,9 @@ int ExecZ80(register Z80 *R,register int RunCycles)
       }
     }
 
+#ifdef Z80_LOOP_SKIP
+    z80_loop.n = -1;
+#endif
     return(R->ICount);
   }
 }

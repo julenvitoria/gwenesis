@@ -39,7 +39,11 @@ static int initialized = 0;
 
 /* Z80 core FAST_RDOP expects 8 pages of 0x2000 bytes. */
 unsigned char *Z80_RAM[8];
+#ifdef GWENESIS_MCD
+static const uint8_t z80_dummy[0x2000] = { [0 ... 0x1FFF] = 0xFF };   /* (never written: no RAM for it) */
+#else
 static uint8_t z80_dummy[0x2000];
+#endif
 static unsigned char *Z80_RAM_BASE;
 
 static Z80 cpu;
@@ -72,6 +76,10 @@ int Z80_BANK;
 
 
 void z80_start() {
+#ifdef Z80_LOOP_SKIP
+    z80_idle = 0;
+    z80_loop.period = 0;
+#endif
     cpu.IPeriod = 1;
     cpu.ICount = 0;
     cpu.Trace = 0;
@@ -81,7 +89,9 @@ void z80_start() {
     bus_ack=0;
     zclk=0;
     Z80_BANK = 0; /* power-on default bank $000000-$007FFF */
+#ifndef GWENESIS_MCD
     memset(z80_dummy, 0xFF, sizeof(z80_dummy));
+#endif
 }
 
 void z80_pulse_reset() {
@@ -93,6 +103,41 @@ void z80_pulse_reset() {
 }
 static int current_timeslice = 0;
 
+#ifdef Z80_LOOP_SKIP
+/* The Z80 is in a loop that changes nothing (see Z80.h): its cycles are only
+ * counted, modulo a turn of the loop, and z80_idle_flush() runs the ones
+ * that count before anything else looks at the Z80 or touches it. The result
+ * is the same as running them all. */
+int z80_idle;
+static int z80_idle_cycles;
+
+void z80_idle_flush(void)
+{
+  if (!z80_idle) return;
+  z80_idle = 0;
+  z80_loop.period = 0;
+  if (z80_idle_cycles)   /* (less than a turn) */
+    zclk -= ExecZ80(&cpu, z80_idle_cycles) * Z80_FREQ_DIVISOR;
+}
+
+/* WrZ80() to RAM while ExecZ80() watches a loop: keep what was there */
+static inline __attribute__((always_inline)) void z80_loop_wr(unsigned int a)
+{
+  int i;
+  if (z80_loop.n < 0) return;
+  for (i = 0; i < z80_loop.n; i++) if (z80_loop.addr[i] == a) return;
+  if (i == Z80_LOOP_LOG) { z80_loop.io = 1; return; }
+  z80_loop.addr[i] = a;
+  z80_loop.was[i] = Z80_RAM_BASE[a];
+  z80_loop.n++;
+}
+#define Z80_LOOP_IO() (z80_loop.io = 1)
+#else
+#define z80_idle_flush() do {} while (0)
+#define z80_loop_wr(a) do {} while (0)
+#define Z80_LOOP_IO() do {} while (0)
+#endif
+
 static void z80_run_body(int target) {
 
   // we are in advance,nothind to do
@@ -102,6 +147,14 @@ current_timeslice = 0;
     return;
   }
 
+#ifdef Z80_LOOP_SKIP
+  if (z80_idle) {
+    z80_idle_cycles += (target - zclk) / Z80_FREQ_DIVISOR;
+    if (z80_idle_cycles >= z80_loop.period) z80_idle_cycles %= z80_loop.period;
+    zclk = target;
+    return;
+  }
+#endif
   current_timeslice = target - zclk;
 
   int rem = 0;
@@ -109,6 +162,12 @@ current_timeslice = 0;
 
    // z80_log("z80_run", "%1d%1d||zclk=%d,tgt=%d", bus_ack, reset, zclk, target);
     rem = ExecZ80(&cpu, current_timeslice / Z80_FREQ_DIVISOR);
+#ifdef Z80_LOOP_SKIP
+    if (z80_loop.period) {
+      z80_idle = 1;
+      z80_idle_cycles = z80_loop.left % z80_loop.period;
+    }
+#endif
 
   }
 
@@ -130,6 +189,7 @@ void z80_sync(void) {
   */
 
   z80_run(m68k_cycles_master());
+  z80_idle_flush();
 }
 
 void z80_set_memory(unsigned char *buffer)
@@ -144,7 +204,7 @@ void z80_set_memory(unsigned char *buffer)
     
     // 0x4000–0xFFFF → NOT RAM → dummy (handled by RdZ80/WrZ80)
     for (int i = 2; i < 8; i++) {
-      Z80_RAM[i] = z80_dummy;
+      Z80_RAM[i] = (unsigned char *)z80_dummy;
     }
     initialized = 1;
 }
@@ -228,6 +288,7 @@ unsigned int z80_read_ctrl(unsigned int address) {
 
 void z80_irq_line(unsigned int value)
 {
+    z80_idle_flush();
     if (reset) return;
 
     if (value)
@@ -239,7 +300,7 @@ void z80_irq_line(unsigned int value)
 
 }
 
-unsigned z80_dbg_state(void) { return cpu.PC.W | (bus_ack << 16) | (reset << 17); }   /* host debug */
+unsigned z80_dbg_state(void) { z80_idle_flush(); return cpu.PC.W | (bus_ack << 16) | (reset << 17); }   /* host debug */
 
 #if 0
 
@@ -340,9 +401,9 @@ unsigned z80_dbg_ymreads, z80_dbg_skips;   /* (host statistics) */
 /* set by any access but to the Z80's own RAM: a loop that also writes the
    YM2612 or the PSG, or reads 68000 memory (a DAC sample), is not idle */
 static int z80_io_seen;
-#define Z80_IO_SEEN() (z80_io_seen = 1)
+#define Z80_IO_SEEN() do { z80_io_seen = 1; Z80_LOOP_IO(); } while (0)
 #else
-#define Z80_IO_SEEN() do {} while (0)
+#define Z80_IO_SEEN() Z80_LOOP_IO()
 #endif
 byte RdZ80(register word Addr) {
   switch((Addr >> 13) & 7)
@@ -355,6 +416,7 @@ byte RdZ80(register word Addr) {
 
     case 2: /* $4000-$5FFF: YM2612 */
     {
+      Z80_LOOP_IO();
 #ifdef Z80_IDLE_SKIP
       /* A sound driver waiting for a timer reads the status in a short loop
          (Sonic CD's: call, call, ld a,(4000h), bit 1,a, jr z). The third
@@ -410,6 +472,7 @@ void WrZ80(register word Addr, register byte Value) {
   {
     case 0: /* $0000-$3FFF: Z80 RAM (8K mirrored) */
     case 1:
+      z80_loop_wr(Addr&0x1FFF);
       Z80_RAM_BASE[Addr&0x1FFF] = Value;
       break;
     case 2: /* $4000-$5FFF: YM2612 */
@@ -456,6 +519,7 @@ void PatchZ80(register Z80 *R) {;}
 void DebugZ80(register Z80 *R) {;}
 
 void gwenesis_z80inst_save_state(FILE *file) {
+    z80_idle_flush();
     fwrite((unsigned char *)&cpu, sizeof(Z80), 1, file);
 
     fwrite((unsigned char *)&bus_ack, 4, 1, file);
@@ -467,6 +531,7 @@ void gwenesis_z80inst_save_state(FILE *file) {
 }
 
 void gwenesis_z80inst_load_state(FILE *file, int ss_version) {
+    z80_idle_flush();
     fread((unsigned char *)&cpu, sizeof(Z80), 1, file);
 
     fread((unsigned char *)&bus_ack, 4, 1, file);

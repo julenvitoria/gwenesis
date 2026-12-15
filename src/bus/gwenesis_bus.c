@@ -946,6 +946,7 @@ static void mmap_z80ctrl_write16(unsigned int address, unsigned int value)
 static unsigned int mmap_a0_read8(unsigned int address)
 {
   unsigned int range = address & 0xF000;
+  if (range < 0x4000) Z80_IDLE_FLUSH();
   if (range < 0x4000)           return ZRAM[address & 0x1FFF];        /* 0xA00000-0xA03FFF Z80 RAM */
   if (range < 0x6000)           return YM2612Read(m68k_cycles_master());                  /* 0xA04000-0xA05FFF YM2612  */
   if (range < 0x8000)           return 0xFF;                           /* 0xA06000-0xA07FFF bank/PSG read-only */
@@ -959,6 +960,7 @@ static unsigned int mmap_a0_read16(unsigned int address)
 static void mmap_a0_write8(unsigned int address, unsigned int value)
 {
   unsigned int range = address & 0xF000;
+  if (range < 0x4000) Z80_IDLE_FLUSH();
   if (range < 0x4000) { ZRAM[address & 0x1FFF] = value; return; }      /* Z80 RAM */
   if (range < 0x6000) { YM2612Write((address & 0x3), (value & 0xFF), m68k_cycles_master()); return; } /* YM2612 */
   if (range == 0x6000) { /* Z80 bank register */
@@ -971,6 +973,7 @@ static void mmap_a0_write8(unsigned int address, unsigned int value)
 static void mmap_a0_write16(unsigned int address, unsigned int value)
 {
   unsigned int range = address & 0xF000;
+  if (range < 0x4000) Z80_IDLE_FLUSH();
   if (range < 0x4000) { ZRAM[address & 0x1FFF] = value >> 8; return; } /* Z80 RAM, high byte only */
   if (range < 0x6000) { YM2612Write(address & 0x3, value >> 8, m68k_cycles_master()); return; }
   if (range == 0x6000) { z80_bank_register_write(value >> 8); return; } /* Z80 bank register */

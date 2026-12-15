@@ -41,5 +41,13 @@ void z80_write_memory_16(unsigned int address, unsigned int value);
 unsigned int z80_read_memory_16(unsigned int address);
 unsigned int z80_read_memory_8(unsigned int address);
 void z80_irq_line(unsigned int value);
+#ifdef Z80_LOOP_SKIP
+/* before the Z80's RAM is touched from outside, or zclk set to 0 */
+extern int z80_idle;
+void z80_idle_flush(void);
+#define Z80_IDLE_FLUSH() do { if (z80_idle) z80_idle_flush(); } while (0)
+#else
+#define Z80_IDLE_FLUSH() do {} while (0)
+#endif
 
 #endif
