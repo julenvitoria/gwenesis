@@ -165,9 +165,61 @@ void gwenesis_vdp_set_buffer(unsigned short *ptr_screen_buffer)
  * clut still gets exact shadows at 0x80-0xbf, for a PC dump.
  * The overlay theme of the firmware (fps, menus) uses 0x40-0x48 while it is
  * drawn: the highlights of colours 0-8. LUT8_BLACK (the highlight of colour
- * 63) is always black: borders, display off. One palette per frame: CRAM
- * changes in the middle of a frame show with the colours the frame ends
- * with. A non-NULL 8-bit buffer selects this output. */
+ * 63) is always black: borders, display off.
+ * CRAM changes in the middle of the picture: a colour that gets another value
+ * is drawn from there on with an index that has that value, or with one of the
+ * highlight indices, taken from 0x7e down (Night Trap: a palette for the film
+ * and another for its frame; Jaguar XJ220: the stripes of the road are a
+ * colour that changes every few lines). In such a frame those highlights are
+ * lost. With no index left, the nearest colour. A non-NULL 8-bit buffer
+ * selects this output. */
+unsigned char gwenesis_cram_touched;
+static unsigned short lut8_pal[128];            /* CRAM value of each index: 0-63 the first line's */
+static uint8_t lut8_free;                       /* highest index not taken */
+static uint8_t lut8_mapped;                     /* colours not drawn with their own index */
+static uint8_t lut8_map[192];                   /* index as drawn -> index on the screen */
+
+static void lut8_first_line(void)
+{
+    for (unsigned c = 0; c < 64; c++) lut8_pal[c] = CRAM[c] & 0xeee;
+    for (unsigned i = 0; i < 192; i++) lut8_map[i] = i;
+    lut8_free = 0x7e;
+    lut8_mapped = 0;
+}
+
+static unsigned lut8_find(unsigned v)
+{
+    for (unsigned i = lut8_free + 1; i < 0x7f; i++) if (lut8_pal[i] == v) return i;
+    for (unsigned i = 0; i < 64; i++) if (lut8_pal[i] == v) return i;
+    if (lut8_free >= 0x40) {
+        lut8_pal[lut8_free] = v;
+        return lut8_free--;
+    }
+    unsigned best = 0, dist = ~0u;
+    for (unsigned i = 0; i < 0x7f; i++) {
+        int r = ((lut8_pal[i] >> 1) & 7) - ((v >> 1) & 7), g = ((lut8_pal[i] >> 5) & 7) - ((v >> 5) & 7),
+            b = ((lut8_pal[i] >> 9) & 7) - ((v >> 9) & 7);
+        unsigned d = r * r * 3 + g * g * 4 + b * b;
+        if (d < dist) dist = d, best = i;
+    }
+    return best;
+}
+
+/* CRAM written since the line before */
+static __attribute__((noinline)) void lut8_new_colours(void)
+{
+    for (unsigned c = 0; c < 64; c++) {
+        unsigned v = CRAM[c] & 0xeee, i = lut8_map[c];
+        if (lut8_pal[i] == v) continue;
+        lut8_mapped -= i != c;
+        i = lut8_pal[c] == v ? c : lut8_find(v);
+        lut8_mapped += i != c;
+        lut8_map[c] = i;
+        lut8_map[c | 0x40] = i == c ? c | 0x40 : i;
+        lut8_map[c | 0x80] = i | 0x80;
+    }
+}
+
 static uint8_t *screen_buffer8;
 #define LUT8_BLACK GWENESIS_LUT8_BLACK
 void gwenesis_vdp_set_buffer8(uint8_t *ptr)
@@ -183,16 +235,16 @@ static inline uint8_t lut8_normal(unsigned c)
 
 void gwenesis_vdp_lut8_clut(unsigned int clut[256])
 {
-    extern unsigned short CRAM[];
-    for (unsigned c = 0; c < 64; c++) {
-        unsigned v = CRAM[c];
+    /* the colours of the picture, not those that the vertical blanking has set
+       by now for the next one */
+    for (unsigned c = 0; c < 128; c++) {
+        int high = c >= 64 && c <= lut8_free;
+        unsigned v = lut8_pal[high ? c - 64 : c];
         unsigned r = (v >> 1) & 7, g = (v >> 5) & 7, b = (v >> 9) & 7;
-        unsigned n = lut8_normal(c);
 #define LUT8_RGB(R, G, B) (((unsigned)(R) << 16) | ((unsigned)(G) << 8) | (unsigned)(B))
-        clut[n]        = LUT8_RGB(r * 255 / 7, g * 255 / 7, b * 255 / 7);
-        clut[n | 0x80] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
-        clut[n | 0x40] = LUT8_RGB((7 + r) * 255 / 14, (7 + g) * 255 / 14, (7 + b) * 255 / 14);
-        clut[n | 0xc0] = 0;
+        clut[c] = high ? LUT8_RGB((7 + r) * 255 / 14, (7 + g) * 255 / 14, (7 + b) * 255 / 14)
+                       : LUT8_RGB(r * 255 / 7, g * 255 / 7, b * 255 / 7);
+        clut[c | 0x80] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
 #undef LUT8_RGB
     }
     clut[LUT8_BLACK] = clut[LUT8_BLACK | 0x80] = 0;
@@ -1189,9 +1241,13 @@ void gwenesis_vdp_render_line(int line)
 
 #ifdef GWENESIS_LUT8
   if (screen_buffer8) {
+    uint8_t *out = &screen_buffer8[line * SCREEN_WIDTH];
+    if (line == 0) lut8_first_line();
+    else if (gwenesis_cram_touched) lut8_new_colours();
+    gwenesis_cram_touched = 0;
     if (REG0_DISABLE_DISPLAY || REG1_DISP_ENABLED == 0) {
       /* black, or the background colour */
-      memset(&screen_buffer8[line * SCREEN_WIDTH], REG0_DISABLE_DISPLAY ? LUT8_BLACK : lut8_normal(0), SCREEN_WIDTH);
+      memset(out, REG0_DISABLE_DISPLAY ? LUT8_BLACK : lut8_map[0], SCREEN_WIDTH);
       return;
     }
     if (MODE_SHI)
@@ -1203,6 +1259,12 @@ void gwenesis_vdp_render_line(int line)
     else
       draw_sprites_over_planes(line);
     lut8_output(line, &render_buffer[PIX_OVERFLOW], &sprite_buffer[PIX_OVERFLOW]);
+    if (lut8_mapped)
+      for (int x = 0; x < SCREEN_WIDTH; x += 4) {
+        uint32_t v = *(uint32_t *)(out + x);
+        *(uint32_t *)(out + x) = lut8_map[v & 0xff] | lut8_map[(v >> 8) & 0xff] << 8 |
+                                 lut8_map[(v >> 16) & 0xff] << 16 | (uint32_t)lut8_map[v >> 24] << 24;
+      }
     return;
   }
 #endif
@@ -1463,32 +1525,32 @@ void gwenesis_vdp_render_line(int line)
 void gwenesis_vdp_gfx_save_state(FILE *file) {
   fwrite((unsigned char *)render_buffer, sizeof(render_buffer), 1, file);
   fwrite((unsigned char *)sprite_buffer, sizeof(sprite_buffer), 1, file);
-  fwrite((unsigned char *)&mode_h40, 4, 1, file);
-  fwrite((unsigned char *)&mode_pal, 4, 1, file);
-  fwrite((unsigned char *)&screen_width, 4, 1, file);
-  fwrite((unsigned char *)&screen_height, 4, 1, file);
-  fwrite((unsigned char *)&sprite_overflow, 4, 1, file);
-  fwrite((unsigned char *)&sprite_collision, 4, 1, file);
-  fwrite((unsigned char *)&base_w, 4, 1, file);
-  fwrite((unsigned char *)&PlanA_firstcol, 4, 1, file);
-  fwrite((unsigned char *)&PlanA_lastcol, 4, 1, file);
-  fwrite((unsigned char *)&Window_firstcol, 4, 1, file);
-  fwrite((unsigned char *)&Window_lastcol, 4, 1, file);
+  fwrite((unsigned char *)&mode_h40, SS_SIZE(mode_h40), 1, file);
+  fwrite((unsigned char *)&mode_pal, SS_SIZE(mode_pal), 1, file);
+  fwrite((unsigned char *)&screen_width, SS_SIZE(screen_width), 1, file);
+  fwrite((unsigned char *)&screen_height, SS_SIZE(screen_height), 1, file);
+  fwrite((unsigned char *)&sprite_overflow, SS_SIZE(sprite_overflow), 1, file);
+  fwrite((unsigned char *)&sprite_collision, SS_SIZE(sprite_collision), 1, file);
+  fwrite((unsigned char *)&base_w, SS_SIZE(base_w), 1, file);
+  fwrite((unsigned char *)&PlanA_firstcol, SS_SIZE(PlanA_firstcol), 1, file);
+  fwrite((unsigned char *)&PlanA_lastcol, SS_SIZE(PlanA_lastcol), 1, file);
+  fwrite((unsigned char *)&Window_firstcol, SS_SIZE(Window_firstcol), 1, file);
+  fwrite((unsigned char *)&Window_lastcol, SS_SIZE(Window_lastcol), 1, file);
 }
 
 void gwenesis_vdp_gfx_load_state(FILE *file, int ss_version) {
   (void)ss_version;
   fread((unsigned char *)render_buffer, sizeof(render_buffer), 1, file);
   fread((unsigned char *)sprite_buffer, sizeof(sprite_buffer), 1, file);
-  fread((unsigned char *)&mode_h40, 4, 1, file);
-  fread((unsigned char *)&mode_pal, 4, 1, file);
-  fread((unsigned char *)&screen_width, 4, 1, file);
-  fread((unsigned char *)&screen_height, 4, 1, file);
-  fread((unsigned char *)&sprite_overflow, 4, 1, file);
-  fread((unsigned char *)&sprite_collision, 4, 1, file);
-  fread((unsigned char *)&base_w, 4, 1, file);
-  fread((unsigned char *)&PlanA_firstcol, 4, 1, file);
-  fread((unsigned char *)&PlanA_lastcol, 4, 1, file);
-  fread((unsigned char *)&Window_firstcol, 4, 1, file);
-  fread((unsigned char *)&Window_lastcol, 4, 1, file);
+  fread((unsigned char *)&mode_h40, SS_SIZE(mode_h40), 1, file);
+  fread((unsigned char *)&mode_pal, SS_SIZE(mode_pal), 1, file);
+  fread((unsigned char *)&screen_width, SS_SIZE(screen_width), 1, file);
+  fread((unsigned char *)&screen_height, SS_SIZE(screen_height), 1, file);
+  fread((unsigned char *)&sprite_overflow, SS_SIZE(sprite_overflow), 1, file);
+  fread((unsigned char *)&sprite_collision, SS_SIZE(sprite_collision), 1, file);
+  fread((unsigned char *)&base_w, SS_SIZE(base_w), 1, file);
+  fread((unsigned char *)&PlanA_firstcol, SS_SIZE(PlanA_firstcol), 1, file);
+  fread((unsigned char *)&PlanA_lastcol, SS_SIZE(PlanA_lastcol), 1, file);
+  fread((unsigned char *)&Window_firstcol, SS_SIZE(Window_firstcol), 1, file);
+  fread((unsigned char *)&Window_lastcol, SS_SIZE(Window_lastcol), 1, file);
 }

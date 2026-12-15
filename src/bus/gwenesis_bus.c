@@ -1415,12 +1415,12 @@ void gwenesis_bus_save_state(FILE *file) {
   fwrite((unsigned char *)M68K_RAM, MAX_RAM_SIZE, 1, file);
   fwrite((unsigned char *)ZRAM, MAX_Z80_RAM_SIZE, 1, file);
   fwrite((unsigned char *)TMSS, sizeof(TMSS), 1, file);
-  fwrite((unsigned char *)&tmss_state, 4, 1, file);
-  fwrite((unsigned char *)&tmss_count, 4, 1, file);
+  fwrite((unsigned char *)&tmss_state, SS_SIZE(tmss_state), 1, file);
+  fwrite((unsigned char *)&tmss_count, SS_SIZE(tmss_count), 1, file);
   /* SRAM */
   if (gwenesis_sram_enabled) {
-    fwrite((unsigned char *)&gwenesis_sram_active,         4, 1, file);
-    fwrite((unsigned char *)&gwenesis_sram_write_protect,  4, 1, file);
+    fwrite((unsigned char *)&gwenesis_sram_active,         SS_SIZE(gwenesis_sram_active), 1, file);
+    fwrite((unsigned char *)&gwenesis_sram_write_protect,  SS_SIZE(gwenesis_sram_write_protect), 1, file);
   }
   /* SSF2 mapper */
   if (gwenesis_ssf2_enabled) {
@@ -1436,13 +1436,13 @@ void gwenesis_bus_load_state(FILE *file, int ss_version) {
   fread((unsigned char *)M68K_RAM, MAX_RAM_SIZE, 1, file);
   fread((unsigned char *)ZRAM, MAX_Z80_RAM_SIZE, 1, file);
   fread((unsigned char *)TMSS, sizeof(TMSS), 1, file);
-  fread((unsigned char *)&tmss_state, 4, 1, file);
-  fread((unsigned char *)&tmss_count, 4, 1, file);
+  fread((unsigned char *)&tmss_state, SS_SIZE(tmss_state), 1, file);
+  fread((unsigned char *)&tmss_count, SS_SIZE(tmss_count), 1, file);
   if (ss_version >= 1) {
     /* SRAM */
     if (gwenesis_sram_enabled) {
-      fread((unsigned char *)&gwenesis_sram_active,         4, 1, file);
-      fread((unsigned char *)&gwenesis_sram_write_protect,  4, 1, file);
+      fread((unsigned char *)&gwenesis_sram_active,         SS_SIZE(gwenesis_sram_active), 1, file);
+      fread((unsigned char *)&gwenesis_sram_write_protect,  SS_SIZE(gwenesis_sram_write_protect), 1, file);
     }
     /* SSF2 mapper */
     if (gwenesis_ssf2_enabled) {

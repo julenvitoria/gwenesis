@@ -522,27 +522,31 @@ void gwenesis_z80inst_save_state(FILE *file) {
     z80_idle_flush();
     fwrite((unsigned char *)&cpu, sizeof(Z80), 1, file);
 
-    fwrite((unsigned char *)&bus_ack, 4, 1, file);
-    fwrite((unsigned char *)&reset, 4, 1, file);
-    fwrite((unsigned char *)&zclk, 4, 1, file);
-    fwrite((unsigned char *)&initialized, 4, 1, file);
-    fwrite((unsigned char *)&Z80_BANK, 4, 1, file);
-    fwrite((unsigned char *)&current_timeslice, 4, 1, file);
+    fwrite((unsigned char *)&bus_ack, SS_SIZE(bus_ack), 1, file);
+    fwrite((unsigned char *)&reset, SS_SIZE(reset), 1, file);
+    fwrite((unsigned char *)&zclk, SS_SIZE(zclk), 1, file);
+    fwrite((unsigned char *)&initialized, SS_SIZE(initialized), 1, file);
+    fwrite((unsigned char *)&Z80_BANK, SS_SIZE(Z80_BANK), 1, file);
+    fwrite((unsigned char *)&current_timeslice, SS_SIZE(current_timeslice), 1, file);
 }
 
 void gwenesis_z80inst_load_state(FILE *file, int ss_version) {
     z80_idle_flush();
+#ifdef Z80_LOOP_SKIP
+    z80_loop.period = 0;
+    z80_loop.n = -1;
+#endif
     fread((unsigned char *)&cpu, sizeof(Z80), 1, file);
 
-    fread((unsigned char *)&bus_ack, 4, 1, file);
-    fread((unsigned char *)&reset, 4, 1, file);
+    fread((unsigned char *)&bus_ack, SS_SIZE(bus_ack), 1, file);
+    fread((unsigned char *)&reset, SS_SIZE(reset), 1, file);
     if (ss_version == 0) {
       uint32_t dummy = 0;
       fread((unsigned char *)&dummy, 4, 1, file); // For compatibility with old savestates
     }
-    fread((unsigned char *)&zclk, 4, 1, file);
-    fread((unsigned char *)&initialized, 4, 1, file);
-    fread((unsigned char *)&Z80_BANK, 4, 1, file);
+    fread((unsigned char *)&zclk, SS_SIZE(zclk), 1, file);
+    fread((unsigned char *)&initialized, SS_SIZE(initialized), 1, file);
+    fread((unsigned char *)&Z80_BANK, SS_SIZE(Z80_BANK), 1, file);
     Z80_BANK &= 0x1FF;
-    fread((unsigned char *)&current_timeslice, 4, 1, file);
+    fread((unsigned char *)&current_timeslice, SS_SIZE(current_timeslice), 1, file);
 }

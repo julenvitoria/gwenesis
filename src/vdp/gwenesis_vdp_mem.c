@@ -75,6 +75,12 @@ void vdpm_log(const char *subs, const char *fmt, ...) {
 #endif
 
 unsigned short CRAM[CRAM_MAX_SIZE];           // CRAM - Palettes
+#ifdef GWENESIS_LUT8
+extern unsigned char gwenesis_cram_touched;   // a colour written: gwenesis_vdp_gfx.c, second palette
+#define CRAM_TOUCHED() (gwenesis_cram_touched = 1)
+#else
+#define CRAM_TOUCHED() ((void)0)
+#endif
 unsigned char SAT_CACHE[SAT_CACHE_MAX_SIZE];  // Sprite cache
 unsigned char gwenesis_vdp_regs[REG_SIZE];    // Registers
 unsigned short fifo[FIFO_SIZE];               // Fifo
@@ -510,6 +516,7 @@ void gwenesis_vdp_dma_fill(unsigned short value)
   case 0x3: // undocumented and buggy, see vdpfifotesting
     do {
       CRAM[(address_reg & 0x7f) >> 1] = fifo[3];
+      CRAM_TOUCHED();
 
       unsigned short pixel;
       // Blue >> 9 << 2
@@ -689,6 +696,7 @@ void gwenesis_vdp_dma_m68k()
           value = FETCH16RAM( src_addr );
           push_fifo(value);
           CRAM[(address_reg & 0x7f) >> 1] = value;
+          CRAM_TOUCHED();
 
           unsigned short pixel;
          // unsigned short pixel_shadow, pixel_highlight;
@@ -769,6 +777,7 @@ void gwenesis_vdp_dma_m68k()
           value = DMA_READ16(src_addr);
           push_fifo(value);
           CRAM[(address_reg & 0x7f) >> 1] = value;
+          CRAM_TOUCHED();
 
           unsigned short pixel;
        //   unsigned short pixel_shadow, pixel_highlight;
@@ -1134,6 +1143,7 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
             //vdpm_log(__FUNCTION__,"CRAM write : addr:%x increment:%d value:%04x",
              // address_reg, REG15_DMA_INCREMENT, value);
             CRAM[(address_reg & 0x7f) >> 1] = value;
+            CRAM_TOUCHED();
 
             unsigned short pixel;
             //unsigned short pixel_shadow,pixel_highlight;
@@ -1288,6 +1298,10 @@ void gwenesis_vdp_write_memory_16(unsigned int address, unsigned int value) {
 }
 
 void gwenesis_vdp_mem_save_state(FILE *file) {
+#ifdef GWENESIS_MCD
+  fwrite(gwenesis_vdp_fifo_cycles, sizeof(gwenesis_vdp_fifo_cycles), 1, file);
+  fwrite(&fifo_w_idx, sizeof(fifo_w_idx), 1, file);
+#endif
   fwrite((unsigned char *)VRAM, VRAM_MAX_SIZE, 1, file);
   fwrite((unsigned char *)CRAM, sizeof(CRAM), 1, file);
   fwrite((unsigned char *)SAT_CACHE, sizeof(SAT_CACHE), 1, file);
@@ -1296,18 +1310,23 @@ void gwenesis_vdp_mem_save_state(FILE *file) {
   fwrite((unsigned char *)CRAM565, sizeof(CRAM565), 1, file);
   fwrite((unsigned char *)VSRAM, sizeof(VSRAM), 1, file);
 
-  fwrite((unsigned char *)&code_reg, 4, 1, file);
-  fwrite((unsigned char *)&address_reg, 4, 1, file);
-  fwrite((unsigned char *)&command_word_pending, 4, 1, file);
+  fwrite((unsigned char *)&code_reg, SS_SIZE(code_reg), 1, file);
+  fwrite((unsigned char *)&address_reg, SS_SIZE(address_reg), 1, file);
+  fwrite((unsigned char *)&command_word_pending, SS_SIZE(command_word_pending), 1, file);
   fwrite((unsigned char *)&gwenesis_vdp_status, sizeof(gwenesis_vdp_status), 1, file);
-  fwrite((unsigned char *)&dma_fill_pending, 4, 1, file);
-  fwrite((unsigned char *)&hvcounter_latch, 4, 1, file);
-  fwrite((unsigned char *)&hvcounter_latched, 4, 1, file);
-  fwrite((unsigned char *)&hint_pending, 4, 1, file);
+  fwrite((unsigned char *)&dma_fill_pending, SS_SIZE(dma_fill_pending), 1, file);
+  fwrite((unsigned char *)&hvcounter_latch, SS_SIZE(hvcounter_latch), 1, file);
+  fwrite((unsigned char *)&hvcounter_latched, SS_SIZE(hvcounter_latched), 1, file);
+  fwrite((unsigned char *)&hint_pending, SS_SIZE(hint_pending), 1, file);
 }
 
 void gwenesis_vdp_mem_load_state(FILE *file, int ss_version) {
   uint16_t dummy;
+#ifdef GWENESIS_MCD
+  fread(gwenesis_vdp_fifo_cycles, sizeof(gwenesis_vdp_fifo_cycles), 1, file);
+  fread(&fifo_w_idx, sizeof(fifo_w_idx), 1, file);
+  fifo_w_idx &= 3;
+#endif
   fread((unsigned char *)VRAM, VRAM_MAX_SIZE, 1, file);
   fread((unsigned char *)CRAM, sizeof(CRAM), 1, file);
   fread((unsigned char *)SAT_CACHE, sizeof(SAT_CACHE), 1, file);
@@ -1316,17 +1335,17 @@ void gwenesis_vdp_mem_load_state(FILE *file, int ss_version) {
   fread((unsigned char *)CRAM565, sizeof(CRAM565), 1, file);
   fread((unsigned char *)VSRAM, sizeof(VSRAM), 1, file);
 
-  fread((unsigned char *)&code_reg, 4, 1, file);
-  fread((unsigned char *)&address_reg, 4, 1, file);
-  fread((unsigned char *)&command_word_pending, 4, 1, file);
+  fread((unsigned char *)&code_reg, SS_SIZE(code_reg), 1, file);
+  fread((unsigned char *)&address_reg, SS_SIZE(address_reg), 1, file);
+  fread((unsigned char *)&command_word_pending, SS_SIZE(command_word_pending), 1, file);
   if (ss_version == 0) {
     fread((unsigned char *)&gwenesis_vdp_status, 2, 1, file);
     fread((unsigned char *)&dummy, 2, 1, file); // For compatibility with old savestates
   } else {
     fread((unsigned char *)&gwenesis_vdp_status, sizeof(gwenesis_vdp_status), 1, file);
   }
-  fread((unsigned char *)&dma_fill_pending, 4, 1, file);
-  fread((unsigned char *)&hvcounter_latch, 4, 1, file);
-  fread((unsigned char *)&hvcounter_latched, 4, 1, file);
-  fread((unsigned char *)&hint_pending, 4, 1, file);
+  fread((unsigned char *)&dma_fill_pending, SS_SIZE(dma_fill_pending), 1, file);
+  fread((unsigned char *)&hvcounter_latch, SS_SIZE(hvcounter_latch), 1, file);
+  fread((unsigned char *)&hvcounter_latched, SS_SIZE(hvcounter_latched), 1, file);
+  fread((unsigned char *)&hint_pending, SS_SIZE(hint_pending), 1, file);
 }

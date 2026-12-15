@@ -25,6 +25,14 @@ __license__ = "GPLv3"
 #include <string.h>
 #include <stdbool.h>
 
+/** Bytes of a variable in the file. The Mega Drive format always has 4, even
+ * for shorter variables (and what happens to be next to them in memory). */
+#ifdef GWENESIS_MCD
+#define SS_SIZE(v) sizeof(v)
+#else
+#define SS_SIZE(v) 4
+#endif
+
 /** File header size (bytes) written before `gwenesis_save_state` payload. */
 #define GWENESIS_SAVESTATE_HEADER_SIZE 8
 

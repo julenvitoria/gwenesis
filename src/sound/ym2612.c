@@ -2599,12 +2599,12 @@ void gwenesis_ym2612_save_state(FILE *file)
   int c, s;
 
   fwrite((unsigned char *)&ym2612,   sizeof(ym2612),   1, file);
-  fwrite((unsigned char *)&m2,       4,                1, file);
-  fwrite((unsigned char *)&c1,       4,                1, file);
-  fwrite((unsigned char *)&c2,       4,                1, file);
-  fwrite((unsigned char *)&mem,      4,                1, file);
+  fwrite((unsigned char *)&m2,       SS_SIZE(m2),                1, file);
+  fwrite((unsigned char *)&c1,       SS_SIZE(c1),                1, file);
+  fwrite((unsigned char *)&c2,       SS_SIZE(c2),                1, file);
+  fwrite((unsigned char *)&mem,      SS_SIZE(mem),                1, file);
   fwrite((unsigned char *)out_fm,    sizeof(out_fm),   1, file);
-  fwrite((unsigned char *)&bitmask,  4,                1, file);
+  fwrite((unsigned char *)&bitmask,  SS_SIZE(bitmask),                1, file);
   fwrite((unsigned char *)OPNREGS,   sizeof(OPNREGS),  1, file);
   for (c = 0; c < 6; c++) {
     for (s = 0; s < 4; s++) {
@@ -2619,10 +2619,10 @@ void gwenesis_ym2612_load_state(FILE *file, int ss_version)
   int c, s;
 
   fread((unsigned char *)&ym2612,    sizeof(ym2612),   1, file);
-  fread((unsigned char *)&m2,        4,                1, file);
-  fread((unsigned char *)&c1,        4,                1, file);
-  fread((unsigned char *)&c2,        4,                1, file);
-  fread((unsigned char *)&mem,       4,                1, file);
+  fread((unsigned char *)&m2,        SS_SIZE(m2),                1, file);
+  fread((unsigned char *)&c1,        SS_SIZE(c1),                1, file);
+  fread((unsigned char *)&c2,        SS_SIZE(c2),                1, file);
+  fread((unsigned char *)&mem,       SS_SIZE(mem),                1, file);
   if (ss_version == 0) {
     uint32_t dummy = 0;
     // previously INT32  out_fm[8];, now INT32  out_fm[6]
@@ -2632,7 +2632,7 @@ void gwenesis_ym2612_load_state(FILE *file, int ss_version)
   } else {
     fread((unsigned char *)out_fm, sizeof(out_fm), 1, file);
   }
-  fread((unsigned char *)&bitmask,   4,                1, file);
+  fread((unsigned char *)&bitmask,   SS_SIZE(bitmask),                1, file);
   fread((unsigned char *)OPNREGS,    sizeof(OPNREGS),  1, file);
   if (ss_version >= 1) {
     for (c = 0; c < 6; c++) {
