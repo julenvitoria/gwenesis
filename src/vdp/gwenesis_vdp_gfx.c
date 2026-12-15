@@ -1178,6 +1178,11 @@ void gwenesis_vdp_render_config()
     /* new frame: frame-relative FIFO read-out cycles start over (GPGX system.c) */
     extern unsigned int gwenesis_vdp_fifo_cycles[4];
     gwenesis_vdp_fifo_cycles[0] = gwenesis_vdp_fifo_cycles[1] = gwenesis_vdp_fifo_cycles[2] = gwenesis_vdp_fifo_cycles[3] = 0;
+    /* a fill may go on into this frame */
+    extern int gwenesis_vdp_dma_end;
+    extern unsigned int lines_per_frame;
+    gwenesis_vdp_dma_end -= (int)(lines_per_frame * VDP_CYCLES_PER_LINE);
+    if (gwenesis_vdp_dma_end < 0) gwenesis_vdp_dma_end = 0;
 #endif
     mode_h40 = REG12_MODE_H40;
     update_playfield_size();

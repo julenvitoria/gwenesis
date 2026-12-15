@@ -420,6 +420,32 @@ void gwenesis_vdp_vram_write(unsigned int address, unsigned int value)
     SAT_CACHE[address - REG5_SAT_ADDRESS] = value;
 }
 
+#ifdef GWENESIS_MCD
+/* VRAM fill: the bytes are written at once, but the VDP says "DMA busy" for as
+ * long as the fill takes. The 68000 is free meanwhile and games wait on that
+ * bit: the Japanese Mega-CD BIOS 1.00 clears 64 KB and then uses the Word-RAM
+ * that the sub CPU has had time to give back. One byte per access slot: 16/18 a
+ * line with the display on, 166/204 blanked (Genesis Plus GX dma_timing). */
+int gwenesis_vdp_dma_end;                   /* 68000 cycle (frame-relative); <= 0: none */
+static __attribute__((noinline)) void vdp_fill_busy(int bytes)
+{
+  const int line = VDP_CYCLES_PER_LINE;
+  const int blank = REG12_MODE_H40 ? 204 : 166, active = REG12_MODE_H40 ? 18 : 16;
+  int at = (int)m68k.cycles;
+
+  while (bytes > 0) {
+    int n = (at / line + (int)screen_height) % (int)lines_per_frame;   /* the frame starts at vblank */
+    int shown = REG1_DISP_ENABLED && n < (int)screen_height;
+    int lines = (!REG1_DISP_ENABLED ? 0x10000 : shown ? (int)screen_height : (int)lines_per_frame) - n;
+    int rate = shown ? active : blank;
+    if (bytes <= lines * rate) { at += bytes * line / rate; break; }
+    bytes -= lines * rate;
+    at += lines * line;
+  }
+  gwenesis_vdp_dma_end = at;
+}
+#endif
+
 static inline __attribute__((always_inline)) 
 unsigned short status_register_r(void)
 {
@@ -461,6 +487,11 @@ unsigned short status_register_r(void)
     if (mode_pal)
        status |= STATUS_PAL;
 
+#ifdef GWENESIS_MCD
+    if ((int)m68k.cycles < gwenesis_vdp_dma_end)
+       status |= STATUS_DMAPROGRESS;
+#endif
+
     // reading the status clears the pending flag for command words
     command_word_pending = 0;
 
@@ -498,6 +529,10 @@ void gwenesis_vdp_dma_fill(unsigned short value)
 
   if (dma_length == 0)
     dma_length = 0xFFFF;
+
+#ifdef GWENESIS_MCD
+  vdp_fill_busy(dma_length);
+#endif
 
     /*
     vdpm_log(__FUNCTION__, "DMA %s fill: dst:%04x, length:%d, increment:%d, value=%02x",
@@ -1324,6 +1359,7 @@ void gwenesis_vdp_mem_load_state(FILE *file, int ss_version) {
   uint16_t dummy;
 #ifdef GWENESIS_MCD
   fread(gwenesis_vdp_fifo_cycles, sizeof(gwenesis_vdp_fifo_cycles), 1, file);
+  gwenesis_vdp_dma_end = 0;
   fread(&fifo_w_idx, sizeof(fifo_w_idx), 1, file);
   fifo_w_idx &= 3;
 #endif
