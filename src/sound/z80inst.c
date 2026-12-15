@@ -231,6 +231,8 @@ void z80_irq_line(unsigned int value)
 
 }
 
+unsigned z80_dbg_state(void) { return cpu.PC.W | (bus_ack << 16) | (reset << 17); }   /* host debug */
+
 #if 0
 
 word z80_get_reg(int reg_i) {
@@ -325,6 +327,15 @@ word LoopZ80(register Z80 *R)
     return 0;
 }
 
+#ifdef Z80_IDLE_SKIP
+unsigned z80_dbg_ymreads, z80_dbg_skips;   /* (host statistics) */
+/* set by any access but to the Z80's own RAM: a loop that also writes the
+   YM2612 or the PSG, or reads 68000 memory (a DAC sample), is not idle */
+static int z80_io_seen;
+#define Z80_IO_SEEN() (z80_io_seen = 1)
+#else
+#define Z80_IO_SEEN() do {} while (0)
+#endif
 byte RdZ80(register word Addr) {
   switch((Addr >> 13) & 7)
   {
@@ -336,7 +347,36 @@ byte RdZ80(register word Addr) {
 
     case 2: /* $4000-$5FFF: YM2612 */
     {
+#ifdef Z80_IDLE_SKIP
+      /* A sound driver waiting for a timer reads the status in a short loop
+         (Sonic CD's: call, call, ld a,(4000h), bit 1,a, jr z). The third
+         such read from the same place, reading the same, skips the Z80 to
+         the timer (at most to the end of this run): only a timer changes
+         what it reads, and the 68000 reaches it through a bus request, which
+         stops it anyway. */
+      int now = zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR);
+      z80_dbg_ymreads++;
+      byte st = YM2612Read(now);
+      static word idle_pc;
+      static int idle_at, idle_hits;
+      static byte idle_st;
+      if (st == idle_st && cpu.PC.W == idle_pc && !z80_io_seen && now > idle_at && now - idle_at < 600 * Z80_FREQ_DIVISOR) {
+        if (++idle_hits >= 2) {
+          extern int ym2612_cycles_to_flag(void);
+          int m = ym2612_cycles_to_flag();
+          int z = m < 0 ? cpu.ICount : m / Z80_FREQ_DIVISOR;
+          if (z > cpu.ICount) z = cpu.ICount;
+          if (z > 0) { z80_dbg_skips++; cpu.ICount -= z; }
+        }
+      } else idle_hits = 0;
+      idle_pc = cpu.PC.W;
+      idle_st = st;
+      z80_io_seen = 0;
+      idle_at = zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR);   /* (after any skip) */
+      return st;
+#else
       return YM2612Read(zclk + current_timeslice - (cpu.ICount * Z80_FREQ_DIVISOR));
+#endif
     }
 
     case 3: /* $6000-$7FFF: bank register / PSG (write-only), open bus on read */
@@ -349,6 +389,7 @@ byte RdZ80(register word Addr) {
 
     default: /* $8000-$FFFF: 68k bank (32K) */
     {
+      Z80_IO_SEEN();
       return zbank_mem_r8(Addr);
     }
   }
@@ -364,10 +405,12 @@ void WrZ80(register word Addr, register byte Value) {
       Z80_RAM_BASE[Addr&0x1FFF] = Value;
       break;
     case 2: /* $4000-$5FFF: YM2612 */
+      Z80_IO_SEEN();
       z80_log("Z80","ZZYM(%x,%x) zk=%d,tgt=%d",Addr&0x3,Value, zclk, zclk + current_timeslice -(cpu.ICount * Z80_FREQ_DIVISOR) );
       YM2612Write(Addr&0x3, Value, zclk + current_timeslice -(cpu.ICount * Z80_FREQ_DIVISOR) );
       break;
     case 3: /* Bank register and VDP */
+      Z80_IO_SEEN();
       switch(Addr >> 8)
       {
         case 0x60: /* $6000-$60FF: Bank register */
@@ -391,6 +434,7 @@ void WrZ80(register word Addr, register byte Value) {
       break;
     default: /* $8000-$FFFF: 68k bank (32K) */
     {
+      Z80_IO_SEEN();
       zbank_mem_w8(Addr, Value);
       return;
     }

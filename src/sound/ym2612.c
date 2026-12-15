@@ -2137,6 +2137,31 @@ unsigned int YM2612Read(void)
   return ym2612.OPN.ST.status & 0xff;
 }
 
+/* master cycles until a timer sets an enabled status flag (-1: none will).
+   For the Z80's idle skip (z80inst.c). */
+int ym2612_cycles_to_flag(void)
+{
+  int n = 0x7fffffff;
+  if ((ym2612.OPN.ST.mode & 0x05) == 0x05 && !(ym2612.OPN.ST.status & 1) && ym2612.OPN.ST.TAC > 0 && ym2612.OPN.ST.TAC < n)
+    n = ym2612.OPN.ST.TAC;
+  if ((ym2612.OPN.ST.mode & 0x0A) == 0x0A && !(ym2612.OPN.ST.status & 2) && ym2612.OPN.ST.TBC > 0 && ym2612.OPN.ST.TBC < n)
+    n = ym2612.OPN.ST.TBC;
+  if (n == 0x7fffffff) return -1;
+  return n * ym2612.divisor;
+}
+
+#ifdef YM2612_SILENT_FAST
+unsigned ym2612_silent_runs;   /* debug count */
+/* all 24 operators in EG_OFF (fully attenuated) */
+static int ym2612_all_off(void)
+{
+  for (int c = 0; c < 6; c++)
+    for (int o = 0; o < 4; o++)
+      if (ym2612.CH[c].SLOT[o].state != EG_OFF) return 0;
+  return 1;
+}
+#endif
+
 /* Generate samples for ym2612 */
 #ifdef TARGET_GNW
 static inline void YM2612Update(int16_t *buffer, int length)
@@ -2171,6 +2196,70 @@ void YM2612Update(int *buffer, int length)
   refresh_fc_eg_chan(&ym2612.CH[4]);
   refresh_fc_eg_chan(&ym2612.CH[5]);
 
+#ifdef YM2612_SILENT_FAST
+  /* Every operator off, no DAC, no CSM: the output is a constant. Advance
+     only what a later key on depends on -- timers, LFO, EG counter -- in
+     one step. (Phases are not advanced: a key on resets them.) */
+  if (!ym2612.dacen && !ym2612.OPN.SL3.key_csm && (ym2612.OPN.ST.mode & 0xC0) != 0x80 && ym2612_all_off())
+  {
+    int16_t v = 0;
+    { extern unsigned ym2612_silent_runs; ym2612_silent_runs++; }
+    if (chip_type == YM2612_DISCRETE) v = (int16_t)(6 * (4 << 5));   /* the DAC ladder, (lt + rt) / 2 */
+    for (i = 0; i < length; i++) buffer[i] = v;
+    if (length >= 2)   /* what two silent samples leave in the feedback and MEM paths */
+      for (i = 0; i < 6; i++) { ym2612.CH[i].op1_out[0] = ym2612.CH[i].op1_out[1] = 0; ym2612.CH[i].mem_value = 0; }
+
+    if (ym2612.OPN.lfo_timer_overflow)
+    {
+      unsigned t = ym2612.OPN.lfo_timer + length;
+      unsigned steps = t / ym2612.OPN.lfo_timer_overflow;
+      ym2612.OPN.lfo_timer = t % ym2612.OPN.lfo_timer_overflow;
+      if (steps)
+      {
+        ym2612.OPN.lfo_cnt = (ym2612.OPN.lfo_cnt + steps) & 127;
+        if (ym2612.OPN.lfo_cnt < 64) ym2612.OPN.LFO_AM = (ym2612.OPN.lfo_cnt ^ 63) << 1;
+        else                         ym2612.OPN.LFO_AM = (ym2612.OPN.lfo_cnt & 63) << 1;
+        ym2612.OPN.LFO_PM = ym2612.OPN.lfo_cnt >> 2;
+      }
+    }
+
+    {
+      unsigned t = ym2612.OPN.eg_timer + length, steps = t / 3;
+      ym2612.OPN.eg_timer = t % 3;
+      if (steps)
+      {
+        if (ym2612.OPN.eg_cnt == 0) { ym2612.OPN.eg_cnt = 1; steps--; }
+        ym2612.OPN.eg_cnt = ((ym2612.OPN.eg_cnt - 1 + steps) % 4095) + 1;
+      }
+    }
+
+    if ((ym2612.OPN.ST.mode & 0x01) && ym2612.OPN.ST.TAL > 0)
+    {
+      int t = ym2612.OPN.ST.TAC - length;
+      if (t > 0) ym2612.OPN.ST.TAC = t;
+      else
+      {
+        if (ym2612.OPN.ST.mode & 0x04) ym2612.OPN.ST.status |= 0x01;
+        ym2612.OPN.ST.TAC = ym2612.OPN.ST.TAL - ((-t) % ym2612.OPN.ST.TAL);
+      }
+    }
+    else for (i = 0; i < length; i++) INTERNAL_TIMER_A();
+
+    INTERNAL_TIMER_B(length);
+    return;
+  }
+#endif
+
+#ifdef YM2612_SILENT_FAST
+  /* channels with an operator on; one off now stays off for this run (only a
+     register write keys it on, and writes run the chip up to them first) */
+  unsigned int active = 0;
+  for (int c = 0; c < 6; c++)
+    for (int o = 0; o < 4; o++)
+      if (ym2612.CH[c].SLOT[o].state != EG_OFF) { active |= 1u << c; break; }
+  if (ym2612.OPN.SL3.key_csm || (ym2612.OPN.ST.mode & 0xC0) == 0x80) active = 0x3f;
+#endif
+
   /* buffering */
   for(i=0; i<length ; i++)
   {
@@ -2186,6 +2275,19 @@ void YM2612Update(int *buffer, int length)
     update_ssg_eg_channels(&ym2612.CH[0]);
 
     /* calculate FM */
+#ifdef YM2612_SILENT_FAST
+    {
+      /* a channel with every operator off outputs nothing: only its feedback
+         and MEM history move (phases restart at key on) */
+      int nch = ym2612.dacen ? 5 : 6;
+      if (ym2612.dacen) out_fm[5] = ym2612.dacout;
+      for (int c = 0; c < nch; c++) {
+        FM_CH *CH = &ym2612.CH[c];
+        if (active & (1u << c)) chan_calc(CH, 1);
+        else { CH->op1_out[0] = CH->op1_out[1]; CH->op1_out[1] = 0; CH->mem_value = 0; }
+      }
+    }
+#else
     if (!ym2612.dacen)
     {
       chan_calc(&ym2612.CH[0],6);
@@ -2196,6 +2298,7 @@ void YM2612Update(int *buffer, int length)
       out_fm[5] = ym2612.dacout;
       chan_calc(&ym2612.CH[0],5);
     }
+#endif
 
     /* advance LFO */
     advance_lfo();
