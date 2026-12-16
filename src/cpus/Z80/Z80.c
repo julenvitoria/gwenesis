@@ -773,6 +773,9 @@ void IntZ80(Z80 *R,word Vector)
     /* Further interrupts off */
     R->IFF&=~(IFF_1|IFF_2|IFF_EI);
 
+    /* The acknowledge: RST (or CALL through the table) and two wait states */
+    R->ICount-=R->IFF&IFF_IM2? 19:13;
+
     /* If in IM2 mode... */
     if(R->IFF&IFF_IM2)
     {

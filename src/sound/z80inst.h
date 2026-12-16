@@ -41,6 +41,7 @@ void z80_write_memory_16(unsigned int address, unsigned int value);
 unsigned int z80_read_memory_16(unsigned int address);
 unsigned int z80_read_memory_8(unsigned int address);
 void z80_irq_line(unsigned int value);
+void z80_irq_pulse(int at);   /* the vertical interrupt, at this master clock: it ends by itself */
 #ifdef Z80_LOOP_SKIP
 /* before the Z80's RAM is touched from outside, or zclk set to 0 */
 extern int z80_idle;

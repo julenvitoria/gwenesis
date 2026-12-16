@@ -145,7 +145,27 @@ static inline __attribute__((always_inline)) void z80_loop_wr(unsigned int a)
 #define Z80_LOOP_IO() do {} while (0)
 #endif
 
+/* /INT stays low for 171.5 Z80 clocks (BlastEm, measured), and with it the
+ * Z80 takes it again if a handler lets it: the American Mega-CD BIOS counts
+ * three before it sets its music up, and 175 clocks go by from one to the
+ * next. z80_irq_pulse() tells when it went low; z80_run() raises it again. */
+#define Z80_INT_PULSE 2573   /* master clocks */
+static int z80_int_end;
+
+void z80_irq_pulse(int at)
+{
+  z80_irq_line(1);
+  z80_int_end = at + Z80_INT_PULSE;
+}
+
 static void z80_run_body(int target) {
+
+  if (z80_int_end && target >= z80_int_end) {
+    int end = z80_int_end;
+    z80_int_end = 0;
+    z80_run_body(end);
+    cpu.IRequest = INT_NONE;
+  }
 
   // we are in advance,nothind to do
 current_timeslice = 0;
