@@ -1131,9 +1131,8 @@ INLINE void advance_lfo()
 }
 
 
-INLINE void advance_eg_channels(FM_CH *CH, unsigned int eg_cnt)
+INLINE void advance_eg_channels(FM_CH *CH, unsigned int i, unsigned int eg_cnt)
 {
-  unsigned int i = 6; /* six channels */
   unsigned int j;
   FM_SLOT *SLOT;
 
@@ -1290,9 +1289,8 @@ INLINE void advance_eg_channels(FM_CH *CH, unsigned int eg_cnt)
 /* SSG-EG update process */
 /* The behavior is based upon Nemesis tests on real hardware */
 /* This is actually executed before each samples */
-INLINE void update_ssg_eg_channels(FM_CH *CH)
+INLINE void update_ssg_eg_channels(FM_CH *CH, unsigned int i)
 {
-  unsigned int i = 6; /* six channels */
   unsigned int j;
   FM_SLOT *SLOT;
 
@@ -1364,7 +1362,7 @@ INLINE void update_phase_lfo_slot(FM_SLOT *SLOT, UINT32 pm, UINT8 kc, UINT32 fc)
   INT32 lfo_fn_offset = lfo_pm_table[((fc & 0x7f0) << 3) + (pm & 0x7F) + (ym2612.OPN.LFO_PM & 0xF)];
   if (ym2612.OPN.LFO_PM & 0x10) lfo_fn_offset = -lfo_fn_offset;
 #else
-  INT32 lfo_fn_offset = lfo_pm_table[((fc & 0x7f0) << 4) + pm];
+  INT32 lfo_fn_offset = lfo_pm_table[((fc & 0x7f0) << 4) + pm + ym2612.OPN.LFO_PM];
 #endif
 
   if (lfo_fn_offset)  /* LFO phase modulation active */
@@ -1590,7 +1588,7 @@ INLINE void chan_calc(FM_CH *CH, int num)
       {
         /* keyscale code is not modified by LFO */
         UINT8 kc = ym2612.CH[2].kcode;
-        UINT32 pm = ym2612.CH[2].pms + ym2612.OPN.LFO_PM;
+        UINT32 pm = ym2612.CH[2].pms;   /* (update_phase_lfo_slot() adds the LFO) */
         update_phase_lfo_slot(&ym2612.CH[2].SLOT[SLOT1], pm, kc, ym2612.OPN.SL3.block_fnum[1]);
         update_phase_lfo_slot(&ym2612.CH[2].SLOT[SLOT2], pm, kc, ym2612.OPN.SL3.block_fnum[2]);
         update_phase_lfo_slot(&ym2612.CH[2].SLOT[SLOT3], pm, kc, ym2612.OPN.SL3.block_fnum[0]);
@@ -2228,15 +2226,317 @@ static int ym2612_all_off(void)
 }
 #endif
 
+#ifdef YM2612_SILENT_FAST
+/* The same samples as the loop in YM2612Update() below, but a channel at a
+ * time over a block instead of six channels at a time over a sample. The
+ * channels do not depend on each other; what they share (EG counter, LFO) is
+ * stepped again for each one. A block is cut where something of the channel
+ * changes: an EG step that touches one of its operators, a step of the LFO if
+ * it uses it, or every sample while an SSG-EG envelope turns around. Between
+ * two cuts the envelopes and the phase steps are constants. CSM mode is left
+ * to the loop below. */
+#define FM_BLOCK 64
+
+static __attribute__((noinline)) void fm_ssg(FM_CH *CH) { update_ssg_eg_channels(CH, 1); }
+
+INLINE int ssg_used(const FM_CH *CH)
+{
+  return (CH->SLOT[0].ssg | CH->SLOT[1].ssg | CH->SLOT[2].ssg | CH->SLOT[3].ssg) & 0x08;
+}
+
+/* after update_ssg_eg_channels(): will it change something again at the next
+   sample? An envelope that loops and is past half way, yes; one that holds
+   there has changed already, and the others wait for an EG step. */
+INLINE int ssg_busy(const FM_CH *CH)
+{
+  for (int s = 0; s < 4; s++)
+  {
+    const FM_SLOT *SLOT = &CH->SLOT[s];
+    if ((SLOT->ssg & 0x09) == 0x08 && SLOT->volume >= 0x200 && SLOT->state > EG_REL) return 1;
+  }
+  return 0;
+}
+
+/* EG steps (1, 2, 4... always a power of two) from one that changes something in
+   this operator to the next; 0: nothing to change until a register is written */
+INLINE unsigned int eg_every(const FM_SLOT *SLOT)
+{
+  unsigned int sel, sh;
+  int rest;
+  switch (SLOT->state)
+  {
+    case EG_ATT: return 1u << SLOT->eg_sh_ar;
+    case EG_DEC: sel = SLOT->eg_sel_d1r; sh = SLOT->eg_sh_d1r; rest = SLOT->volume < (INT32)SLOT->sl; break;
+    case EG_SUS: sel = SLOT->eg_sel_d2r; sh = SLOT->eg_sh_d2r; rest = 1;
+                 if (SLOT->volume == MAX_ATT_INDEX) sel = 18*RATE_STEPS; break;
+    case EG_REL: sel = SLOT->eg_sel_rr;  sh = SLOT->eg_sh_rr;  rest = SLOT->volume < MAX_ATT_INDEX; break;
+    default: return 0;                /* EG_OFF */
+  }
+  if (sel == 18*RATE_STEPS && rest && !(SLOT->ssg & 0x08) && SLOT->vol_out == (UINT32)SLOT->volume + SLOT->tl) return 0;
+  return 1u << sh;
+}
+
+/* what update_phase_lfo_*() would add to the four phases */
+static __attribute__((noinline)) void phase_steps(FM_CH *CH, UINT32 lfo_pm, UINT32 *inc)
+{
+  int three = (ym2612.OPN.ST.mode & 0xC0) && CH == &ym2612.CH[2];
+  for (int s = 0; s < 4; s++)
+  {
+    FM_SLOT *SLOT = &CH->SLOT[s];
+    UINT32 fc = CH->block_fnum;
+    inc[s] = SLOT->Incr;
+    if (!CH->pms) continue;
+    if (three)
+    {
+      if (s == SLOT1) fc = ym2612.OPN.SL3.block_fnum[1];
+      if (s == SLOT2) fc = ym2612.OPN.SL3.block_fnum[2];
+      if (s == SLOT3) fc = ym2612.OPN.SL3.block_fnum[0];
+    }
+    INT32 offset = lfo_pm_table[((fc & 0x7f0) << 3) + CH->pms + (lfo_pm & 0xF)];
+    if (lfo_pm & 0x10) offset = -offset;
+    if (!offset) continue;
+    UINT8 blk = fc >> 11;
+    fc = ((fc << 1) + offset) & 0xfff;
+    fc = (((fc << blk) >> 2) + SLOT->DT[CH->kcode]) & DT_MASK;
+    inc[s] = (fc * SLOT->mul) >> 1;
+  }
+}
+
+INLINE __attribute__((always_inline)) INT32 fm_op(UINT32 phase, UINT32 env, INT32 pm, UINT32 mask)
+{
+  UINT32 p = env + OP_SIN(((phase >> SIN_BITS) + pm) & SIN_MASK);   /* (env >= ENV_QUIET: p is off the table) */
+  if (p >= TL_TAB_LEN) return 0;
+#ifdef YM2612_CONST_TABLES
+  INT32 sign = -(INT32)(p & 1);                /* op_lookup(), without the branch */
+  return (((INT32)(ym_pow_tab[(p >> 1) & (TL_RES_LEN - 1)] >> (p >> 9)) ^ sign) - sign) & mask;
+#else
+  return op_lookup(p) & mask;
+#endif
+}
+
+/* n samples of a channel with constant envelopes (<< 3) and phase steps. Four
+   shapes for the eight algorithms, what is left to tell them apart being
+   masks: eight loops are 8 KB of ITCM. */
+INLINE __attribute__((always_inline)) void fm_span(FM_CH *CH, const int shape, int32_t *acc, int n,
+                                                   const UINT32 *env, const UINT32 *inc, int c)
+{
+  const UINT32 ep = env[SLOT1], eq = env[SLOT2], er = env[SLOT3], es = env[SLOT4];
+  UINT32 p1 = CH->SLOT[SLOT1].phase, p2 = CH->SLOT[SLOT2].phase, p3 = CH->SLOT[SLOT3].phase, p4 = CH->SLOT[SLOT4].phase;
+  const UINT32 mc = op_mask[7][0];             /* the carriers'; the others' are all ones */
+  const UINT32 panl = ym2612.OPN.pan[2*c], panr = ym2612.OPN.pan[2*c+1];
+  const INT32 ways = (panl & 1) + (panr & 1);  /* 0, 1 or 2 sides */
+  const INT32 pos = chip_type == YM2612_DISCRETE ? 2 * (4 << 5) : 0;             /* the 'ladder effect' */
+  const INT32 neg = chip_type == YM2612_DISCRETE ? -((8 - ways) << 5) : 0;
+  const int fb = CH->FB, algo = CH->ALGO;
+  const INT32 fm = fb < SIN_BITS ? ~0 : 0;       /* feedback at all? */
+  const INT32 m1 = algo == 1 || algo == 5 ? ~0 : 0, m2 = algo == 2 ? ~0 : 0, m3 = algo == 3 || algo == 7 ? ~0 : 0;
+  INT32 a = CH->op1_out[0], b = CH->op1_out[1], mv = CH->mem_value;
+
+  for (int32_t *end = acc + n; acc < end; acc++)
+  {
+    INT32 o1, o3, out;
+    o1 = ((a + b) & fm) >> fb;
+    a = b;
+    o1 = fm_op(p1, ep, o1, shape == 3 ? mc | ~m3 : ~0u);
+    b = o1;
+    switch (shape)
+    {
+      case 0:       /* 0: one after another */
+        o3 = fm_op(p3, er, mv >> 1, ~0u);
+        mv = fm_op(p2, eq, o1 >> 1, ~0u);
+        out = fm_op(p4, es, o3 >> 1, mc);
+        break;
+      case 1:       /* 1, 2, 3: two ways into operator 4 or into MEM */
+        o3 = fm_op(p3, er, (mv & ~m3) >> 1, ~0u) + (o1 & m2) + (mv & m3);
+        mv = fm_op(p2, eq, (o1 & m3) >> 1, ~0u) + (o1 & m1);
+        out = fm_op(p4, es, o3 >> 1, mc);
+        break;
+      case 2:       /* 4: two pairs */
+        o3 = fm_op(p3, er, 0, ~0u);
+        out = fm_op(p2, eq, o1 >> 1, mc) + fm_op(p4, es, o3 >> 1, mc);
+        break;
+      default:      /* 5, 6, 7: three or four carriers */
+        out = fm_op(p3, er, (mv & m1) >> 1, mc) + fm_op(p2, eq, (o1 & ~m3) >> 1, mc) +
+              fm_op(p4, es, (o1 & m1) >> 1, mc) + (o1 & m3);
+        mv = (o1 & m1) | (mv & ~m1);
+        break;
+    }
+    p1 += inc[SLOT1]; p2 += inc[SLOT2]; p3 += inc[SLOT3]; p4 += inc[SLOT4];
+    if (out > 8191) out = 8191;
+    else if (out < -8192) out = -8192;
+    *acc += out * ways + (out < 0 ? neg : pos);
+  }
+  CH->op1_out[0] = a; CH->op1_out[1] = b; CH->mem_value = mv;
+  CH->SLOT[SLOT1].phase = p1; CH->SLOT[SLOT2].phase = p2; CH->SLOT[SLOT3].phase = p3; CH->SLOT[SLOT4].phase = p4;
+}
+
+/* (ld/itcm_hot.ld puts these four in the ITCM) */
+#define FM_SPAN(shape) static __attribute__((noinline)) void fm_span##shape(FM_CH *CH, int32_t *acc, int n, \
+                         const UINT32 *env, const UINT32 *inc, int c) { fm_span(CH, shape, acc, n, env, inc, c); }
+FM_SPAN(0)
+FM_SPAN(1)
+FM_SPAN(2)
+FM_SPAN(3)
+
+INLINE void lfo_levels(UINT8 cnt, UINT32 *am, UINT32 *pm)
+{
+  *am = cnt < 64 ? (cnt ^ 63) << 1 : (cnt & 63) << 1;
+  *pm = cnt >> 2;
+}
+
+static __attribute__((noinline)) void fm_channel(int c, int32_t *acc, int length)
+{
+  FM_CH *CH = &ym2612.CH[c];
+  UINT32 eg_timer = ym2612.OPN.eg_timer, eg_cnt = ym2612.OPN.eg_cnt;
+  UINT32 lfo_am = ym2612.OPN.LFO_AM, lfo_pm = ym2612.OPN.LFO_PM, lfo_timer = ym2612.OPN.lfo_timer;
+  UINT8 lfo_cnt = ym2612.OPN.lfo_cnt;
+  const UINT32 am_used = CH->SLOT[0].AMmask | CH->SLOT[1].AMmask | CH->SLOT[2].AMmask | CH->SLOT[3].AMmask;
+  const UINT32 lfo = (CH->pms || am_used) ? ym2612.OPN.lfo_timer_overflow : 0;
+  UINT32 env[4], inc[4];
+  const int ssg = ssg_used(CH);
+  int steps_due = 1;
+
+  for (int done = 0; done < length; )
+  {
+    int n = length - done;
+    if (ssg) { fm_ssg(CH); if (ssg_busy(CH)) n = 1; }
+
+    /* up to the next EG step that matters */
+    unsigned int every = 0;
+    for (int s = 0; s < 4; s++)
+    {
+      unsigned int e = eg_every(&CH->SLOT[s]);
+      if (e && (!every || e < every)) every = e;
+    }
+    if (every)
+    {
+      int e = 3 - (int)eg_timer + 3 * (int)((every - 1) - (eg_cnt & (every - 1)));
+      if (e < n) n = e;
+    }
+    /* up to the next LFO step */
+    if (lfo)
+    {
+      int l = lfo_timer + 1 >= lfo ? 1 : (int)(lfo - lfo_timer);
+      if (l < n) n = l;
+    }
+
+    UINT32 AM = lfo_am >> CH->ams;
+    for (int s = 0; s < 4; s++) env[s] = volume_calc(&CH->SLOT[s]) << 3;
+    if (steps_due) { phase_steps(CH, lfo_pm, inc); steps_due = 0; }
+    switch (CH->ALGO)
+    {
+      case 0: fm_span0(CH, acc, n, env, inc, c); break;
+      case 1: case 2: case 3: fm_span1(CH, acc, n, env, inc, c); break;
+      case 4: fm_span2(CH, acc, n, env, inc, c); break;
+      default: fm_span3(CH, acc, n, env, inc, c); break;
+    }
+    done += n;
+    acc += n;
+
+    if (lfo && (lfo_timer += n) >= lfo)
+    {
+      lfo_timer = 0;
+      lfo_cnt = (lfo_cnt + 1) & 127;
+      lfo_levels(lfo_cnt, &lfo_am, &lfo_pm);
+      steps_due = CH->pms != 0;
+    }
+    eg_timer += n;
+    if (eg_timer >= 3)
+    {
+      UINT32 k = eg_timer / 3;
+      eg_timer -= 3 * k;
+      eg_cnt += k;                      /* (at most one wrap: a block is 64 samples) */
+      if (eg_cnt >= 4096) eg_cnt -= 4095;
+      if (every && !eg_timer) advance_eg_channels(CH, 1, eg_cnt);
+    }
+  }
+}
+
+/* channel 6 under the DAC: its envelopes go on, unheard (its phases wait) */
+static __attribute__((noinline)) void fm_channel_eg(FM_CH *CH, int length)
+{
+  UINT32 eg_timer = ym2612.OPN.eg_timer, eg_cnt = ym2612.OPN.eg_cnt;
+  for (int i = 0; i < length; i++)
+  {
+    fm_ssg(CH);
+    if (++eg_timer >= 3)
+    {
+      eg_timer = 0;
+      if (++eg_cnt == 4096) eg_cnt = 1;
+      advance_eg_channels(CH, 1, eg_cnt);
+    }
+  }
+}
+
+/* `length` samples, CSM off */
+static __attribute__((noinline)) void fm_blocks(int16_t *buffer, int length, unsigned int active)
+{
+  int32_t acc[FM_BLOCK];              /* left + right, all the channels */
+  const INT32 idle = chip_type == YM2612_DISCRETE ? 2 * (4 << 5) : 0;
+  while (length > 0)
+  {
+    int n = length < FM_BLOCK ? length : FM_BLOCK;
+    INT32 base = 0;
+    for (int c = 0; c < 6; c++) if (!(active & (1u << c)) && (c < 5 || !ym2612.dacen)) base += idle;
+    if (ym2612.dacen)
+    {
+      INT32 out = ym2612.dacout;
+      if (out > 8191) out = 8191;
+      else if (out < -8192) out = -8192;
+      const INT32 ways = (ym2612.OPN.pan[10] & 1) + (ym2612.OPN.pan[11] & 1);
+      base += out * ways;
+      if (chip_type == YM2612_DISCRETE) base += out < 0 ? -((8 - ways) << 5) : 2 * (4 << 5);
+    }
+    for (int i = 0; i < n; i++) acc[i] = base;
+
+    for (int c = 0; c < (ym2612.dacen ? 5 : 6); c++)
+    {
+      FM_CH *CH = &ym2612.CH[c];
+      if (active & (1u << c)) fm_channel(c, acc, n);
+      else { CH->op1_out[0] = n > 1 ? 0 : CH->op1_out[1]; CH->op1_out[1] = 0; CH->mem_value = 0; }
+    }
+    if (ym2612.dacen && (active & 0x20)) fm_channel_eg(&ym2612.CH[5], n);
+    for (int i = 0; i < n; i++) buffer[i] = (int16_t)(acc[i] / 2);
+    buffer += n;
+    length -= n;
+
+    if (ym2612.OPN.lfo_timer_overflow)
+    {
+      ym2612.OPN.lfo_timer += n;       /* (a step at the sample that reaches it, as advance_lfo()) */
+      int first = 1;
+      while (ym2612.OPN.lfo_timer >= ym2612.OPN.lfo_timer_overflow)
+      {
+        UINT32 was = ym2612.OPN.lfo_timer - n;
+        if (first && was >= ym2612.OPN.lfo_timer_overflow) ym2612.OPN.lfo_timer = n - 1;
+        else ym2612.OPN.lfo_timer -= ym2612.OPN.lfo_timer_overflow;
+        first = 0;
+        ym2612.OPN.lfo_cnt = (ym2612.OPN.lfo_cnt + 1) & 127;
+        lfo_levels(ym2612.OPN.lfo_cnt, &ym2612.OPN.LFO_AM, &ym2612.OPN.LFO_PM);
+      }
+    }
+    ym2612.OPN.eg_timer += n;
+    ym2612.OPN.eg_cnt += ym2612.OPN.eg_timer / 3;
+    ym2612.OPN.eg_timer %= 3;
+    if (ym2612.OPN.eg_cnt >= 4096) ym2612.OPN.eg_cnt -= 4095;
+    for (int i = 0; i < n; i++) INTERNAL_TIMER_A();
+  }
+}
+#endif
+
 /* Generate samples for ym2612 */
 #ifdef TARGET_GNW
+#ifdef YM2612_SILENT_FAST
+static void ym2612_update_csm(int16_t *buffer, int length);
+#endif
 static inline void YM2612Update(int16_t *buffer, int length)
 #else
 void YM2612Update(int *buffer, int length)
 #endif
 {
   int i;
+#ifndef YM2612_SILENT_FAST
   int lt,rt;
+#endif
 
   /* refresh PG increments and EG rates if required */
   refresh_fc_eg_chan(&ym2612.CH[0]);
@@ -2323,7 +2623,21 @@ void YM2612Update(int *buffer, int length)
   for (int c = 0; c < 6; c++)
     for (int o = 0; o < 4; o++)
       if (ym2612.CH[c].SLOT[o].state != EG_OFF) { active |= 1u << c; break; }
-  if (ym2612.OPN.SL3.key_csm || (ym2612.OPN.ST.mode & 0xC0) == 0x80) active = 0x3f;
+  if (!ym2612.OPN.SL3.key_csm && (ym2612.OPN.ST.mode & 0xC0) != 0x80)
+  {
+    fm_blocks(buffer, length, active);
+    INTERNAL_TIMER_B(length);
+    return;
+  }
+  ym2612_update_csm(buffer, length);
+}
+
+/* CSM mode (timer A keys channel 3 on): a sample at a time */
+static __attribute__((noinline)) void ym2612_update_csm(int16_t *buffer, int length)
+{
+  int i;
+  int lt,rt;
+  const unsigned int active = 0x3f;
 #endif
 
   /* buffering */
@@ -2338,7 +2652,7 @@ void YM2612Update(int *buffer, int length)
     out_fm[5] = 0;
 
     /* update SSG-EG output */
-    update_ssg_eg_channels(&ym2612.CH[0]);
+    update_ssg_eg_channels(&ym2612.CH[0], 6);
 
     /* calculate FM */
 #ifdef YM2612_SILENT_FAST
@@ -2384,7 +2698,7 @@ void YM2612Update(int *buffer, int length)
         ym2612.OPN.eg_cnt = 1;
 
       /* advance envelope generator */
-      advance_eg_channels(&ym2612.CH[0], ym2612.OPN.eg_cnt);
+      advance_eg_channels(&ym2612.CH[0], 6, ym2612.OPN.eg_cnt);
     }
     /* channels accumulator output clipping (14-bit max) */
     if (out_fm[0] > 8191) out_fm[0] = 8191;
