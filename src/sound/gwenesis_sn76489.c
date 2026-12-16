@@ -169,9 +169,7 @@ static inline void gwenesis_SN76489_Update(INT16 *buffer, int length)
         for (i=0;i<=2;++i)
             gwenesis_SN76489.ToneFreqVals[i]-=gwenesis_SN76489.NumClocksForSample;
 
-        /* Noise channel: match to tone2 or decrement its counter */
-        if (gwenesis_SN76489.NoiseFreq==0x80) gwenesis_SN76489.ToneFreqVals[3]=gwenesis_SN76489.ToneFreqVals[2];
-        else gwenesis_SN76489.ToneFreqVals[3]-=gwenesis_SN76489.NumClocksForSample;
+        gwenesis_SN76489.ToneFreqVals[3]-=gwenesis_SN76489.NumClocksForSample;
 
         /* Tone channels: */
         for (i=0;i<=2;++i) {
@@ -190,24 +188,16 @@ static inline void gwenesis_SN76489_Update(INT16 *buffer, int length)
             } else gwenesis_SN76489.IntermediatePos[i]=LONG_MIN;
         }
 
-        /* Noise channel */
-        if (gwenesis_SN76489.ToneFreqVals[3]<=0) {   /* If it gets below 0... */
+        /* Noise channel, at its own frequency or at tone2's. (With tone2 at 1 to
+         * 4, as in a hi-hat, it flips more than once in a sample.) */
+        while (gwenesis_SN76489.ToneFreqVals[3]<=0) {   /* If it gets below 0... */
+            gwenesis_SN76489.ToneFreqVals[3]+=gwenesis_SN76489.NoiseFreq!=0x80 ? gwenesis_SN76489.NoiseFreq : gwenesis_SN76489.Registers[4];
             gwenesis_SN76489.ToneFreqPos[3]=-gwenesis_SN76489.ToneFreqPos[3]; /* Flip the flip-flop */
-            if (gwenesis_SN76489.NoiseFreq!=0x80)            /* If not matching tone2, decrement counter */
-                gwenesis_SN76489.ToneFreqVals[3]+=gwenesis_SN76489.NoiseFreq*(gwenesis_SN76489.NumClocksForSample/gwenesis_SN76489.NoiseFreq+1);
             if (gwenesis_SN76489.ToneFreqPos[3]==1) {    /* Only once per cycle... */
-                int Feedback;
-                if (gwenesis_SN76489.Registers[6]&0x4) { /* White noise */
-                    /* Calculate parity of fed-back bits for feedback */
-
-                        /* If two bits fed back, I can do Feedback=(nsr & fb) && (nsr & fb ^ fb) */
-                        /* since that's (one or more bits set) && (not all bits set) */
-                        Feedback=((gwenesis_SN76489.NoiseShiftRegister&gwenesis_SN76489.WhiteNoiseFeedback) && ((gwenesis_SN76489.NoiseShiftRegister&gwenesis_SN76489.WhiteNoiseFeedback)^gwenesis_SN76489.WhiteNoiseFeedback));
-
-                } else      /* Periodic noise */
-                    Feedback=gwenesis_SN76489.NoiseShiftRegister&1;
-
-                gwenesis_SN76489.NoiseShiftRegister=(gwenesis_SN76489.NoiseShiftRegister>>1) | (Feedback<<15);
+                int Feedback=gwenesis_SN76489.NoiseShiftRegister;
+                /* white noise feeds back the parity of bits 0 and 3, periodic noise bit 0 */
+                if (gwenesis_SN76489.Registers[6]&0x4) Feedback^=Feedback>>3;
+                gwenesis_SN76489.NoiseShiftRegister=(gwenesis_SN76489.NoiseShiftRegister>>1) | ((Feedback&1)<<15);
             }
         }
     }
