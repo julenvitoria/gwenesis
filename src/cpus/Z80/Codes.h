@@ -220,7 +220,7 @@ case INA:  I=OpZ80(R->PC.W++);R->AF.B.h=InZ80(I|(R->AF.W&0xFF00));break;
 case HALT:
   R->PC.W--;
   R->IFF|=IFF_HALT;
-  R->IBackup=0;
+  R->IBackup=R->ICount;
   R->ICount=0;
   break;
 
@@ -230,7 +230,7 @@ case DI:
   break;
 
 case EI:
-  if(!(R->IFF&(IFF_1|IFF_EI)))
+  if(!(R->IFF&IFF_EI))
   {
     R->IFF|=IFF_2|IFF_EI;
     R->IBackup=R->ICount;

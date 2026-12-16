@@ -646,6 +646,8 @@ int GetRunCyclesZ80(register Z80 *R)
 {
   return(R->ICount - R->RunCycles);
 }
+static byte AfterEI;   /* The last run ended in EI: one more instruction before any interrupt */
+
 int ExecZ80(register Z80 *R,register int RunCycles)
 {
   register byte I;
@@ -665,7 +667,12 @@ int ExecZ80(register Z80 *R,register int RunCycles)
   }
 #endif
 
-  for(R->ICount=RunCycles;;)
+  R->ICount=RunCycles;
+  /* /INT went low with an instruction under way (it ended the last run): taken now */
+  if((R->IRequest!=INT_NONE)&&(R->IRequest!=INT_QUIT)&&(R->IFF&IFF_1)&&!AfterEI) IntZ80(R,R->IRequest);
+  AfterEI=0;
+
+  for(;;)
   {
     while(R->ICount>0)
     {
@@ -721,8 +728,13 @@ int ExecZ80(register Z80 *R,register int RunCycles)
       /* Unless we have come here after EI, exit */
       if(!(R->IFF&IFF_EI))
       {
-        /* Interrupt CPU if needed */
-        if((R->IRequest!=INT_NONE)&&(R->IRequest!=INT_QUIT)) IntZ80(R,R->IRequest);
+        /* Interrupt CPU if needed: not if /INT went high again before the instruction
+           ended, that is, with the run over (z80_run() ends one there) */
+        if((R->IRequest!=INT_NONE)&&(R->IRequest!=INT_QUIT)&&(R->IFF&IFF_1))
+        {
+          if(R->IFF&IFF_HALT) R->ICount=R->IBackup;   /* (HALT gave up the rest of the run) */
+          if(R->ICount>0) IntZ80(R,R->IRequest);
+        }
       }
       else
       {
@@ -730,6 +742,7 @@ int ExecZ80(register Z80 *R,register int RunCycles)
         R->IFF=(R->IFF&~IFF_EI)|IFF_1;
         /* Restore the ICount */
         R->ICount+=R->IBackup-1;
+        AfterEI=R->ICount<=0;
       }
     }
 
