@@ -137,6 +137,16 @@ void gwenesis_vdp_lut8_clut(unsigned int clut[256]);
 #endif
 void gwenesis_vdp_render_line(int line);
 void gwenesis_vdp_latch_line_scroll(int line);
+#ifdef GWENESIS_MCD
+/* Lines drawn late, as many together as the CPUs let pass without touching the
+ * VDP (gwenesis_vdp_gfx.c): for each line of a frame that is drawn, line_start()
+ * before its CPUs run and line_end() after; lines_end() after the last one. */
+void gwenesis_vdp_line_start(int line);
+void gwenesis_vdp_line_end(int line);
+void gwenesis_vdp_lines_end(int height);
+void gwenesis_vdp_lines_sync(void);
+extern unsigned char gwenesis_vdp_lines_wait;
+#endif
 
 void gwenesis_vdp_render_config();
 void gwenesis_vdp_compute_window_split(void);

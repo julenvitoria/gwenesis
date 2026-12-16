@@ -1559,3 +1559,58 @@ void gwenesis_vdp_gfx_load_state(FILE *file, int ss_version) {
   fread((unsigned char *)&Window_firstcol, SS_SIZE(Window_firstcol), 1, file);
   fread((unsigned char *)&Window_lastcol, SS_SIZE(Window_lastcol), 1, file);
 }
+
+#ifdef GWENESIS_MCD
+/******************************************************************************
+ *
+ *  Lines drawn late. A line is drawn with the VDP as its CPUs leave it, and
+ *  with the scroll there was before them. While nobody writes to the VDP the
+ *  lines can wait, and be drawn one after another: with the code in the cache
+ *  each takes half the time (Game & Watch, code in external flash).
+ *
+ ******************************************************************************/
+#include "mcd_prof.h"
+extern int scan_line;
+unsigned char gwenesis_vdp_lines_wait;      /* a write to the VDP draws the lines that wait */
+static int lines_from;                      /* the first of them */
+
+static void lines_draw(int to)
+{
+  PROF_ENTER(PROF_VDP);
+  for (; lines_from < to; lines_from++) {
+    gwenesis_vdp_latch_line_scroll(lines_from);
+    gwenesis_vdp_render_line(lines_from);
+  }
+  PROF_LEAVE();
+}
+
+void gwenesis_vdp_line_start(int line)
+{
+  if (line == 0) lines_from = 0;
+  gwenesis_vdp_lines_wait = 1;
+}
+
+/* before the first write of a line: the ones above, and this one's scroll */
+void gwenesis_vdp_lines_sync(void)
+{
+  gwenesis_vdp_lines_wait = 0;
+  lines_draw(scan_line);
+  gwenesis_vdp_latch_line_scroll(scan_line);
+}
+
+void gwenesis_vdp_line_end(int line)
+{
+  if (!gwenesis_vdp_lines_wait) {           /* written to: it cannot wait */
+    PROF_ENTER(PROF_VDP);
+    gwenesis_vdp_render_line(line);
+    PROF_LEAVE();
+    lines_from = line + 1;
+  }
+  gwenesis_vdp_lines_wait = 0;
+}
+
+void gwenesis_vdp_lines_end(int height)
+{
+  lines_draw(height);
+}
+#endif

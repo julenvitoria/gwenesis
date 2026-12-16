@@ -1312,6 +1312,9 @@ void gwenesis_vdp_write_memory_8(unsigned int address, unsigned int value)
  //static inline
 void gwenesis_vdp_write_memory_16(unsigned int address, unsigned int value) {
   address = address & 0x1F;
+#ifdef GWENESIS_MCD
+  if (gwenesis_vdp_lines_wait && address < 8) gwenesis_vdp_lines_sync();
+#endif
 
   if (address < 0x4) {
     gwenesis_vdp_write_data_port_16(value);
