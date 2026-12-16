@@ -123,13 +123,19 @@ int GetRunCyclesZ80(register Z80 *R);
  * where the run began with the same registers and the same memory, having
  * touched only RAM. From there every turn is the same: it returns, with the
  * cycles of a turn in period and the ones not run in left. The memory is
- * known by a log of the bytes written (WrZ80 -> z80_loop_wr). */
+ * known by a log of the bytes written (WrZ80 -> z80_loop_wr).
+ * LD A,R / LD (nn),A in the loop (Core Design's driver: a seed for random
+ * numbers) writes another byte each turn and moves R. That byte may differ
+ * if nothing in the loop reads it: one turn more, with the address known
+ * from its start, tells; R goes on with the turns not run. */
 #define Z80_LOOP_LOG 16
 typedef struct
 {
   int period, left;
   int n;                        /* bytes in the log, -1: not watching */
   int io;                       /* something else than RAM was touched */
+  int seed;                     /* where LD A,R / LD (nn),A writes, -1: none */
+  int r;                        /* LD A,R run in a turn */
   word addr[Z80_LOOP_LOG];
   byte was[Z80_LOOP_LOG];
 } z80_loop_t;

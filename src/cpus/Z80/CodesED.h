@@ -97,6 +97,14 @@ case LD_A_I:
 
 case LD_A_R:
   R->R++;
+#ifdef Z80_LOOP_SKIP
+  z80_loop.r++;
+  if (z80_loop.n >= 0) {                    /* (RAM: $0000-$3FFF) */
+    if (OpZ80(R->PC.W) == 0x32 && OpZ80((word)(R->PC.W + 2)) < 0x40 && z80_loop.r == 1)
+      z80_loop.seed = (OpZ80((word)(R->PC.W + 1)) | OpZ80((word)(R->PC.W + 2)) << 8) & 0x1FFF;
+    else z80_loop.io = 1;
+  }
+#endif
   R->AF.B.h=(byte)(R->R-R->ICount);
   R->AF.B.l=(R->AF.B.l&C_FLAG)|(R->IFF&IFF_2? P_FLAG:0)|ZSTable[R->AF.B.h];
   break;

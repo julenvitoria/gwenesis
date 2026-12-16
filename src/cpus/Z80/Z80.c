@@ -531,8 +531,8 @@ void ResetZ80(Z80 *R)
 #ifdef Z80_LOOP_SKIP
 #include <string.h>
 #include <stddef.h>
-z80_loop_t z80_loop = { 0, 0, -1 };
-#define Z80_REGS_SIZE (offsetof(Z80, R) + 1)
+z80_loop_t z80_loop = { 0, 0, -1, 0, -1, 0 };
+#define Z80_REGS_SIZE offsetof(Z80, R)     /* (R: z80_loop.r) */
 
 static int z80_loop_same(const Z80 *R, const Z80 *Was)
 {
@@ -553,7 +553,7 @@ int ExecZ80(register Z80 *R,register int RunCycles)
   register pair J;
   R->RunCycles = R->ICount;
 #ifdef Z80_LOOP_SKIP
-  int Anchor = 0x10000, Turns = 0;
+  int Anchor = 0x10000, Turns = 0, From = RunCycles, Seed = -1;
   Z80 Was;
   if (RunCycles >= 600 && R->IRequest == INT_NONE && !(R->IFF & (IFF_EI | IFF_HALT)))
   {
@@ -561,6 +561,8 @@ int ExecZ80(register Z80 *R,register int RunCycles)
     memcpy(&Was, R, Z80_REGS_SIZE);
     z80_loop.n = 0;
     z80_loop.io = 0;
+    z80_loop.seed = -1;
+    z80_loop.r = 0;
   }
 #endif
 
@@ -569,19 +571,28 @@ int ExecZ80(register Z80 *R,register int RunCycles)
     while(R->ICount>0)
     {
 #ifdef Z80_LOOP_SKIP
-      if (R->PC.W == Anchor && R->ICount != RunCycles)
+      if (R->PC.W == Anchor && R->ICount != From)
       {
         if (!z80_loop.io && z80_loop_same(R, &Was))
         {
-          z80_loop.n = -1;
-          z80_loop.period = RunCycles - R->ICount;
-          z80_loop.left = R->ICount;
-          return 0;
+          if (z80_loop.seed == Seed)
+          {
+            z80_loop.n = -1;
+            z80_loop.seed = -1;
+            z80_loop.period = From - R->ICount;
+            z80_loop.left = R->ICount;
+            return 0;
+          }
+          /* a seed: the next turn, with any read of it seen */
+          Seed = z80_loop.seed;
+          From = R->ICount;
+          z80_loop.r = 0;
         }
-        if (z80_loop.io || ++Turns == 8)
+        else if (z80_loop.io || ++Turns == 8)
         {
           Anchor = 0x10000;
           z80_loop.n = -1;
+          z80_loop.seed = -1;
         }
       }
 #endif
@@ -625,6 +636,7 @@ int ExecZ80(register Z80 *R,register int RunCycles)
 
 #ifdef Z80_LOOP_SKIP
     z80_loop.n = -1;
+    z80_loop.seed = -1;
 #endif
     return(R->ICount);
   }

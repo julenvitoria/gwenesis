@@ -111,6 +111,13 @@ static int current_timeslice = 0;
 int z80_idle;
 static int z80_idle_cycles;
 
+static void z80_idle_turns(void)     /* leaves less than a turn to run */
+{
+  int turns = z80_idle_cycles / z80_loop.period;
+  z80_idle_cycles -= turns * z80_loop.period;
+  cpu.R += turns * z80_loop.r;
+}
+
 void z80_idle_flush(void)
 {
   if (!z80_idle) return;
@@ -124,7 +131,7 @@ void z80_idle_flush(void)
 static inline __attribute__((always_inline)) void z80_loop_wr(unsigned int a)
 {
   int i;
-  if (z80_loop.n < 0) return;
+  if (z80_loop.n < 0 || a == z80_loop.seed) return;
   for (i = 0; i < z80_loop.n; i++) if (z80_loop.addr[i] == a) return;
   if (i == Z80_LOOP_LOG) { z80_loop.io = 1; return; }
   z80_loop.addr[i] = a;
@@ -150,7 +157,7 @@ current_timeslice = 0;
 #ifdef Z80_LOOP_SKIP
   if (z80_idle) {
     z80_idle_cycles += (target - zclk) / Z80_FREQ_DIVISOR;
-    if (z80_idle_cycles >= z80_loop.period) z80_idle_cycles %= z80_loop.period;
+    if (z80_idle_cycles >= z80_loop.period) z80_idle_turns();
     zclk = target;
     return;
   }
@@ -165,7 +172,8 @@ current_timeslice = 0;
 #ifdef Z80_LOOP_SKIP
     if (z80_loop.period) {
       z80_idle = 1;
-      z80_idle_cycles = z80_loop.left % z80_loop.period;
+      z80_idle_cycles = z80_loop.left;
+      z80_idle_turns();
     }
 #endif
 
@@ -411,6 +419,9 @@ byte RdZ80(register word Addr) {
     case 0: /* $0000-$3FFF: Z80 RAM (8K mirrored) */
     case 1:
     {
+#ifdef Z80_LOOP_SKIP
+      if ((Addr & 0x1FFF) == z80_loop.seed) z80_loop.io = 1;
+#endif
       return Z80_RAM_BASE[Addr & 0x1FFF];
     }
 
