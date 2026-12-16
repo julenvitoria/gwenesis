@@ -60,8 +60,8 @@ static unsigned short *screen_buffer=0;
 
 enum { PIX_OVERFLOW = 32 };
 
-static uint8_t render_buffer[SCREEN_WIDTH + PIX_OVERFLOW*2];
-static uint8_t sprite_buffer[SCREEN_WIDTH + PIX_OVERFLOW*2];
+static uint8_t render_buffer[SCREEN_WIDTH + PIX_OVERFLOW*2] __attribute__((aligned(4)));
+static uint8_t sprite_buffer[SCREEN_WIDTH + PIX_OVERFLOW*2] __attribute__((aligned(4)));
 
 // Define VIDEO MODE
 static int mode_h40;
@@ -109,6 +109,46 @@ static uint16_t latched_scroll_b;
 static uint16_t latched_vsram[VSRAM_MAX_SIZE];
 static int latched_scroll_line = -1;
 
+#ifdef GWENESIS_MCD
+typedef uint16_t __attribute__((may_alias)) gfx_u16;
+typedef uint32_t __attribute__((may_alias)) gfx_u32;
+/* four dots at any address. The port builds with -mno-unaligned-access, that
+ * would do them byte by byte; the M7 does them well in plain RAM, not in the
+ * screen's (a fault). */
+static inline __attribute__((always_inline)) uint32_t dots_get(const uint8_t *at)
+{
+  uint32_t v;
+#ifdef __ARM_FEATURE_DSP
+  __asm__("ldr %0, %1" : "=r"(v) : "m"(*(const uint8_t (*)[4])at));
+#else
+  __builtin_memcpy(&v, at, 4);
+#endif
+  return v;
+}
+static inline __attribute__((always_inline)) void dots_put(uint8_t *at, uint32_t v)
+{
+#ifdef __ARM_FEATURE_DSP
+  __asm__("str %1, %0" : "=m"(*(uint8_t (*)[4])at) : "r"(v));
+#else
+  __builtin_memcpy(at, &v, 4);
+#endif
+}
+
+/* each byte: a >= b ? x : y */
+static inline __attribute__((always_inline)) uint32_t dots_ge(uint32_t a, uint32_t b, uint32_t x, uint32_t y)
+{
+#ifdef __ARM_FEATURE_DSP
+  uint32_t r;
+  __asm__("usub8 %0, %1, %2\n\tsel %0, %3, %4" : "=&r"(r) : "r"(a), "r"(b), "r"(x), "r"(y) : "cc");
+  return r;
+#else
+  uint32_t r = 0;
+  for (int i = 0; i < 32; i += 8)
+    r |= ((a >> i & 0xFF) >= (b >> i & 0xFF) ? x : y) & (0xFFu << i);
+  return r;
+#endif
+}
+#endif
 // 16 bits access to VRAM
 #define FETCH16VRAM(A)  ( (VRAM[(A)+1]) | (VRAM[(A)] << 8) )
 
@@ -250,6 +290,54 @@ void gwenesis_vdp_lut8_clut(unsigned int clut[256])
     clut[LUT8_BLACK] = clut[LUT8_BLACK | 0x80] = 0;
 }
 
+#ifdef GWENESIS_MCD
+/* four dots with shadow and highlight: the plane's, or the sprite's if it has
+ * more priority. The sprite's colours 0x3e and 0x3f are no colours: they
+ * highlight or shade the plane's. */
+static inline __attribute__((always_inline)) uint32_t dots_shi(uint32_t plane, uint32_t sprite)
+{
+    uint32_t below = plane & 0x3F3F3F3F, dots = below | (~plane & 0x80808080);
+    if (sprite) {
+        uint32_t above = sprite & 0x3F3F3F3F;
+        above = dots_ge(above, 0x3E3E3E3E, below | (0x40404040 + ((above & 0x01010101) << 6)), above);
+        dots = dots_ge(plane & 0xC0C0C0C0, sprite & 0xC0C0C0C0, dots, above);
+    }
+    return dots;
+}
+
+/* one rendered line (render_buffer / sprite_buffer) to the 8-bit screen; H32
+ * is stretched to 320 pixels (nearest: one column in four twice). In whole
+ * words: the screen's RAM is slow, and it faults on an unaligned one. */
+static void lut8_output(int line, const uint8_t *pb, const uint8_t *ps)
+{
+    uint32_t dots[80];
+    const gfx_u32 *plane = (const gfx_u32 *)pb, *sprite = (const gfx_u32 *)ps;
+    gfx_u32 *out = (gfx_u32 *)&screen_buffer8[line * SCREEN_WIDTH];
+    int n = screen_width / 4;
+
+    if (MODE_SHI)
+        for (int x = 0; x < n; x++) dots[x] = dots_shi(plane[x], sprite[x]);
+    else
+        for (int x = 0; x < n; x++) dots[x] = plane[x] & 0x3F3F3F3F;
+    if (lut8_mapped)
+        for (int x = 0; x < n; x++) {
+            uint32_t v = dots[x];
+            dots[x] = lut8_map[v & 0xff] | lut8_map[(v >> 8) & 0xff] << 8 |
+                      lut8_map[(v >> 16) & 0xff] << 16 | (uint32_t)lut8_map[v >> 24] << 24;
+        }
+    if (n == 80)
+        for (int x = 0; x < 80; x++) out[x] = dots[x];
+    else    /* abcd efgh ijkl mnop -> aabc deef ghii jklm mnop */
+        for (int x = 0; x < 64; x += 4, out += 5) {
+            uint32_t a = dots[x], b = dots[x + 1], c = dots[x + 2], d = dots[x + 3];
+            out[0] = a << 8 | (a & 0xFF);
+            out[1] = a >> 24 | (b & 0xFF) << 8 | b << 16;
+            out[2] = b >> 16 | (c & 0xFF) << 16 | c << 24;
+            out[3] = c >> 8 | d << 24;
+            out[4] = d;
+        }
+}
+#else
 /* one rendered line (render_buffer / sprite_buffer) to the 8-bit screen; H32
  * is stretched to 320 pixels (nearest: one column in four twice) */
 static void lut8_output(int line, const uint8_t *pb, const uint8_t *ps)
@@ -280,6 +368,7 @@ static void lut8_output(int line, const uint8_t *pb, const uint8_t *ps)
             out[x] = px[x * 4 / 5];
 }
 #endif
+#endif
 
 /******************************************************************************
  *
@@ -301,6 +390,98 @@ static void lut8_output(int line, const uint8_t *pb, const uint8_t *ps)
  #define PIX5(P) ( ((P) & 0x000F0000 ) >>  16 )
  #define PIX6(P) ( ((P) & 0xF0000000 ) >>  28 )
  #define PIX7(P) ( ((P) & 0x0F000000 ) >>  24 )
+
+#ifdef GWENESIS_MCD
+/* Four dots at a time: a byte for each in a word, as in the line buffers */
+
+/* dots 0-3 of a row of a tile (the 4 bytes of the VRAM as they are read) */
+static inline __attribute__((always_inline)) uint32_t dots_4(uint32_t p)
+{
+  uint32_t two = (p & 0xFF) | (p & 0xFF00) << 8;
+  return (two >> 4 & 0x000F000F) | (two & 0x000F000F) << 8;
+}
+
+/* the row of a tile: its dots in *left and *right, flipped if the name says so; 0: all transparent */
+static inline __attribute__((always_inline)) int tile_row(const uint8_t *vram, uint32_t name, uint32_t row4,
+                                                          uint32_t *left, uint32_t *right)
+{
+  if (name & 0x1000) row4 ^= 28;
+  uint32_t p = *(const gfx_u32 *)(vram + ((name & 0x07FF) << 5) + row4);
+  if (!p) return 0;
+  if (name & 0x0800) {
+    *left = __builtin_bswap32(dots_4(p >> 16));
+    *right = __builtin_bswap32(dots_4(p));
+  } else {
+    *left = dots_4(p);
+    *right = dots_4(p >> 16);
+  }
+  return 1;
+}
+
+/* dots that are not transparent, where the line has none of the bits of block */
+static inline __attribute__((always_inline)) void dots_over(uint8_t *scr, uint32_t dots, uint32_t attrs, uint32_t block)
+{
+  uint32_t old = dots_get(scr), no = old & block;
+  if (no) dots = dots_ge(0, no, dots, 0);
+  dots_put(scr, dots_ge(dots, 0x01010101, dots | attrs, old));
+}
+
+/* a tile of a sprite. Above the planes and behind the sprites there are; with
+ * low priority (over: in the line of the planes) behind their high dots too */
+static __attribute__((noinline)) void sprite_tile(uint8_t *scr, uint32_t name, int paty, int over)
+{
+  uint32_t l, r;
+  if (!tile_row(VRAM, name, paty * 4, &l, &r)) return;
+  uint32_t attrs = (((name & 0x6000) >> 9) + ((name & 0x8000) >> 8) + PIXATTR_SPRITE) * 0x01010101u;
+  uint32_t block = over && !(name & 0x8000) ? 0xC0C0C0C0 : 0x40404040;
+  uint32_t there = dots_get(scr) & 0x40404040, there2 = dots_get(scr + 4) & 0x40404040;
+  if (there | there2) {
+    if (dots_ge(0, there, 0, l) | dots_ge(0, there2, 0, r)) sprite_collision = true;
+  }
+  dots_over(scr, l, attrs, block);
+  dots_over(scr + 4, r, attrs, block);
+}
+
+/* tiles of a row of names, from scr to end */
+static inline __attribute__((always_inline)) uint8_t *plane_tiles(uint8_t *scr, uint8_t *end, unsigned int names,
+                                                                  unsigned int col, unsigned int mask, unsigned int paty, const int plane_b)
+{
+  const uint8_t *vram = VRAM;
+  const uint32_t back = plane_b ? gwenesis_vdp_regs[7] * 0x01010101u : 0;
+  for (; scr < end; scr += 8) {
+    uint32_t name = *(const gfx_u16 *)(vram + names + col * 2), l, r;
+    name = __builtin_bswap16(name);
+    col = (col + 1) & mask;
+    if (!tile_row(vram, name, paty * 4, &l, &r)) {
+      if (plane_b) {
+        dots_put(scr, back);
+        dots_put(scr + 4, back);
+      }
+      continue;
+    }
+    uint32_t attrs = (((name & 0x6000) >> 9) + ((name & 0x8000) >> 8)) * 0x01010101u;
+    if (plane_b) {
+      dots_put(scr, dots_ge(l, 0x01010101, l | attrs, back));
+      dots_put(scr + 4, dots_ge(r, 0x01010101, r | attrs, back));
+    } else {
+      uint32_t block = name & 0x8000 ? 0 : 0x80808080;
+      dots_over(scr, l, attrs, block);
+      dots_over(scr + 4, r, attrs, block);
+    }
+  }
+  return scr;
+}
+
+static __attribute__((noinline)) uint8_t *plane_tiles_b(uint8_t *scr, uint8_t *end, unsigned int names, unsigned int col, unsigned int mask, unsigned int paty)
+{
+  return plane_tiles(scr, end, names, col, mask, paty, 1);
+}
+
+static __attribute__((noinline)) uint8_t *plane_tiles_a(uint8_t *scr, uint8_t *end, unsigned int names, unsigned int col, unsigned int mask, unsigned int paty)
+{
+  return plane_tiles(scr, end, names, col, mask, paty, 0);
+}
+#endif
 
 static inline __attribute__((always_inline))
 void sprite_plot_hipri(uint8_t *dst, uint8_t pix, uint8_t attrs)
@@ -550,6 +731,10 @@ draw_pattern_fliph_planeAoverB(uint8_t *scr, uint32_t p, uint8_t attrs) {
  ******************************************************************************/
 static inline __attribute__((always_inline))
 void draw_pattern_sprite(uint8_t *scr, uint16_t name, int paty) {
+#ifdef GWENESIS_MCD
+  sprite_tile(scr, name, paty, 0);
+  return;
+#endif
 
   // uint16_t pat_addr = name << 5; //name * 32;
   // uint8_t pat_palette = BITS(name, 13, 2);
@@ -583,6 +768,10 @@ void draw_pattern_sprite(uint8_t *scr, uint16_t name, int paty) {
 
 static inline __attribute__((always_inline))
 void draw_pattern_sprite_over_planes(uint8_t *scr, uint16_t name, int paty) {
+#ifdef GWENESIS_MCD
+  sprite_tile(scr, name, paty, 1);
+  return;
+#endif
 
   // uint16_t pat_addr = name << 5 ; //* 32;
   // int pat_palette = BITS(name, 13, 2);
@@ -786,6 +975,17 @@ void draw_line_b(int line)
 
   unsigned int numcell = 0;
   scr -= patx;
+#ifdef GWENESIS_MCD
+  /* as many tiles at a time as have the same vertical scroll */
+  do {
+    uint16_t scrolly = *vsram + line;
+    uint8_t *to = column_scrolling && scr + 16 < end ? scr + 16 : end;
+    plane_tiles_b(scr, to, ntaddr + ((scrolly >> 3) & nth_mask) * ntwidth_x2, col, ntw_mask, scrolly & 7);
+    col = (col + 2) & ntw_mask;
+    scr += 16;
+    vsram += 2;
+  } while (column_scrolling && scr < end);
+#else
   while (scr < end) {
     // Calculate vertical scrolling for the current line
     uint16_t scrolly = *vsram + line;
@@ -804,6 +1004,7 @@ void draw_line_b(int line)
     if (column_scrolling && (numcell & 1) == 0)
       vsram += 2;
     }
+#endif
 }
 /******************************************************************************
  *
@@ -912,6 +1113,17 @@ void draw_line_aw(int line) {
 
   unsigned int numcell = 0;
   pos -= patx;
+#ifdef GWENESIS_MCD
+  /* as many tiles at a time as have the same vertical scroll */
+  do {
+    uint16_t scrolly = *vsram + line;
+    uint8_t *to = column_scrolling && pos + 16 < end ? pos + 16 : end;
+    plane_tiles_a(pos, to, ntaddr + ((scrolly >> 3) & nth_mask) * ntwidth_x2, col, ntw_mask, scrolly & 7);
+    col = (col + 2) & ntw_mask;
+    pos += 16;
+    vsram += 2;
+  } while (column_scrolling && pos < end);
+#else
   while (pos < end) {
     // Calculate vertical scrolling for the current line
     uint16_t scrolly = *vsram + line;
@@ -931,6 +1143,7 @@ void draw_line_aw(int line) {
     if (column_scrolling && (numcell & 1) == 0)
       vsram += 2;
   }
+#endif
 
   // Second Draw Window Plane
   int row = line >> 3;
@@ -943,11 +1156,15 @@ void draw_line_aw(int line) {
   unsigned int nt = base_w + row * wdwidth_x2 + Window_first / 4;
   uint8_t *wpos = scr + Window_first;
 
+#ifdef GWENESIS_MCD
+  plane_tiles_a(wpos, wpos + (Window_last / 8 - Window_first / 8) * 8, nt, 0, 0x7F, paty);
+#else
   for (int i = Window_first / 8; i < Window_last / 8; ++i) {
     draw_pattern_planeA(wpos, FETCH16VRAM(nt), paty);
     nt += 2;
     wpos += 8;
   }
+#endif
 }
 
 /******************************************************************************
@@ -1264,12 +1481,14 @@ void gwenesis_vdp_render_line(int line)
     else
       draw_sprites_over_planes(line);
     lut8_output(line, &render_buffer[PIX_OVERFLOW], &sprite_buffer[PIX_OVERFLOW]);
+#ifndef GWENESIS_MCD
     if (lut8_mapped)
       for (int x = 0; x < SCREEN_WIDTH; x += 4) {
         uint32_t v = *(uint32_t *)(out + x);
         *(uint32_t *)(out + x) = lut8_map[v & 0xff] | lut8_map[(v >> 8) & 0xff] << 8 |
                                  lut8_map[(v >> 16) & 0xff] << 16 | (uint32_t)lut8_map[v >> 24] << 24;
       }
+#endif
     return;
   }
 #endif
@@ -1566,7 +1785,8 @@ void gwenesis_vdp_gfx_load_state(FILE *file, int ss_version) {
  *  Lines drawn late. A line is drawn with the VDP as its CPUs leave it, and
  *  with the scroll there was before them. While nobody writes to the VDP the
  *  lines can wait, and be drawn one after another: with the code in the cache
- *  each takes half the time (Game & Watch, code in external flash).
+ *  each takes half the time (Game & Watch, code in external flash). Words for
+ *  the VRAM wait too: some games write them the whole frame (Batman Returns).
  *
  ******************************************************************************/
 #include "mcd_prof.h"
@@ -1574,11 +1794,49 @@ extern int scan_line;
 unsigned char gwenesis_vdp_lines_wait;      /* a write to the VDP draws the lines that wait */
 static int lines_from;                      /* the first of them */
 
+unsigned int *gwenesis_vdp_queue;
+int gwenesis_vdp_queue_n, gwenesis_vdp_queue_max, gwenesis_vdp_queue_line = -1;
+static int queue_done;
+
+void gwenesis_vdp_set_queue(unsigned int *room, int entries)
+{
+  gwenesis_vdp_queue = room;
+  gwenesis_vdp_queue_max = entries - 1;     /* (a word may take two) */
+}
+
+/* the words of the queue written before a line */
+static inline void queue_apply(int line)
+{
+  typedef uint16_t __attribute__((may_alias)) u16;
+  int i = queue_done;
+  unsigned int sat = REG5_SAT_ADDRESS;
+  for (; i < gwenesis_vdp_queue_n; i++) {
+    unsigned int e = gwenesis_vdp_queue[i], a;
+    if (e & QUEUE_LINE) {
+      if ((int)(e & 0xFFFF) >= line) break;
+      continue;
+    }
+    a = e >> 16 << 1;
+    *(u16 *)&VRAM[a] = (uint16_t)e;
+    if (a - sat < REG5_SAT_SIZE) *(u16 *)((uint8_t *)SAT_CACHE + (a - sat)) = (uint16_t)e;
+  }
+  queue_done = i;
+}
+
+static void queue_empty(void)
+{
+  queue_apply(0xFFFF);
+  queue_done = gwenesis_vdp_queue_n = 0;
+  gwenesis_vdp_queue_line = -1;
+}
+
 static void lines_draw(int to)
 {
   PROF_ENTER(PROF_VDP);
   for (; lines_from < to; lines_from++) {
+    queue_apply(lines_from);
     gwenesis_vdp_latch_line_scroll(lines_from);
+    queue_apply(lines_from + 1);
     gwenesis_vdp_render_line(lines_from);
   }
   PROF_LEAVE();
@@ -1590,12 +1848,14 @@ void gwenesis_vdp_line_start(int line)
   gwenesis_vdp_lines_wait = 1;
 }
 
-/* before the first write of a line: the ones above, and this one's scroll */
+/* before a write that cannot wait: the lines above, and this one's scroll */
 void gwenesis_vdp_lines_sync(void)
 {
   gwenesis_vdp_lines_wait = 0;
   lines_draw(scan_line);
+  queue_apply(scan_line);
   gwenesis_vdp_latch_line_scroll(scan_line);
+  queue_empty();
 }
 
 void gwenesis_vdp_line_end(int line)
@@ -1612,5 +1872,6 @@ void gwenesis_vdp_line_end(int line)
 void gwenesis_vdp_lines_end(int height)
 {
   lines_draw(height);
+  queue_empty();
 }
 #endif

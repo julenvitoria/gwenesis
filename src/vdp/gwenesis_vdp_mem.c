@@ -915,6 +915,9 @@ unsigned int gwenesis_vdp_read_data_port_16()
     };
     unsigned int value;
     command_word_pending = 0;
+#ifdef GWENESIS_MCD
+    if (gwenesis_vdp_queue_n) gwenesis_vdp_lines_sync();
+#endif
 
     //if (code_reg & 1) /* check if write is set */
    // {
@@ -1160,9 +1163,17 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
 #ifdef GWENESIS_MCD
             if (!(address_reg & 1)) {   /* (a word, and the sprite table is even too) */
               unsigned int a_ = address_reg & 0xFFFF, v_ = __builtin_bswap16(value);
+              if (gwenesis_vdp_lines_wait) {
+                if (gwenesis_vdp_queue_line != scan_line) {
+                  gwenesis_vdp_queue_line = scan_line;
+                  gwenesis_vdp_queue[gwenesis_vdp_queue_n++] = QUEUE_LINE | scan_line;
+                }
+                gwenesis_vdp_queue[gwenesis_vdp_queue_n++] = a_ << 15 | v_;
+              } else {
               *(vdp_u16 *)(VRAM + a_) = v_;
               if (a_ - REG5_SAT_ADDRESS < REG5_SAT_SIZE)
                 *(vdp_u16 *)((unsigned char *)SAT_CACHE + (a_ - REG5_SAT_ADDRESS)) = v_;
+              }
             } else
 #endif
             {
@@ -1303,6 +1314,32 @@ void gwenesis_vdp_write_memory_8(unsigned int address, unsigned int value)
 
 }
 
+#ifdef GWENESIS_MCD
+/* Can the lines that wait to be drawn go on waiting with this write? An
+ * address, or a register that does not draw: it changes nothing of them. A
+ * word for the VRAM: into the queue (gwenesis_vdp_lines_sync). */
+static __attribute__((noinline)) int vdp_control_waits(unsigned int value)
+{
+  if (command_word_pending == 1)
+    return !(value & 0x80) || REG1_DMA_ENABLED == 0 || REG23_DMA_TYPE == 2;  /* no DMA (a fill: at the next data) */
+  if ((value >> 14) == 2) {
+    unsigned int reg = (value >> 8) & 0x1F, diff = gwenesis_vdp_regs[reg] ^ (value & 0xFF);
+    if (reg == 10 || reg == 15 || reg >= 19) return 1;
+    if (reg == 0) diff &= ~0x12;                     /* horizontal interrupt, counter latch */
+    if (reg == 1) diff &= ~0x30;                     /* vertical interrupt, DMA enabled */
+    return diff == 0;
+  }
+  return 1;
+}
+
+static inline int vdp_write_waits(unsigned int address, unsigned int value)
+{
+  if (address >= 4) return vdp_control_waits(value);
+  return (code_reg & 7) == 1 && !(address_reg & 1) && !dma_fill_pending &&
+         gwenesis_vdp_queue_n < gwenesis_vdp_queue_max;
+}
+#endif
+
 /******************************************************************************
  *
  *   SEGA 315-5313 write to memory W16
@@ -1313,7 +1350,7 @@ void gwenesis_vdp_write_memory_8(unsigned int address, unsigned int value)
 void gwenesis_vdp_write_memory_16(unsigned int address, unsigned int value) {
   address = address & 0x1F;
 #ifdef GWENESIS_MCD
-  if (gwenesis_vdp_lines_wait && address < 8) gwenesis_vdp_lines_sync();
+  if (gwenesis_vdp_lines_wait && address < 8 && !vdp_write_waits(address, value)) gwenesis_vdp_lines_sync();
 #endif
 
   if (address < 0x4) {

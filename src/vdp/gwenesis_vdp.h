@@ -146,6 +146,12 @@ void gwenesis_vdp_line_end(int line);
 void gwenesis_vdp_lines_end(int height);
 void gwenesis_vdp_lines_sync(void);
 extern unsigned char gwenesis_vdp_lines_wait;
+/* Words written to the VRAM while lines wait go to a queue, if it is given
+ * room, and the lines are drawn with the ones written before them. */
+void gwenesis_vdp_set_queue(unsigned int *room, int entries);
+extern unsigned int *gwenesis_vdp_queue;    /* address / 2 << 16 | word, or QUEUE_LINE | line of the next ones */
+extern int gwenesis_vdp_queue_n, gwenesis_vdp_queue_max, gwenesis_vdp_queue_line;
+#define QUEUE_LINE 0x80000000u
 #endif
 
 void gwenesis_vdp_render_config();
