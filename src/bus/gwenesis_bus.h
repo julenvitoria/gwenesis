@@ -48,7 +48,7 @@ __license__ = "GPLv3"
 
 #define GWENESIS_AUDIO_ACCURATE 1
 
-#define Z80_FREQ_DIVISOR 14     // Frequency divisor to Z80 clock
+#define Z80_FREQ_DIVISOR 15     // Frequency divisor to Z80 clock
 #define VDP_CYCLES_PER_LINE 3420// VDP Cycles per Line
 #define SCREEN_WIDTH 320
 
