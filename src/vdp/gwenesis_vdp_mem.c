@@ -349,6 +349,15 @@ static inline void vdp_dma_apply_stall(unsigned int stall)
     m68k.cycles += (int)stall;
 }
 
+/* A line interrupt stays pending until the 68000 takes it. Its enable bit only
+ * says whether the 68000 sees it: turned on later it comes at once, turned off
+ * it goes out (Genesis Plus GX, vdp_reg_w()). A vertical one goes first. */
+static __attribute__((noinline)) void vdp_hint_enable(void)
+{
+    if (m68k.int_level != 6 << 8)
+        m68k_set_irq(REG0_LINE_INTERRUPT ? 4 : 0);
+}
+
 static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int reg, unsigned char value)
 {
     // Mode4 is not emulated yet. Anyway, access to registers > 0xA is blocked.
@@ -377,6 +386,9 @@ static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int re
           //printf("HVcounter released\n");
           hvcounter_latched = 0;
         }
+
+        if (hint_pending)
+            vdp_hint_enable();
 
         break;
 
