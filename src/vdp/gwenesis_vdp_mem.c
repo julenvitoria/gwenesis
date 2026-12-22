@@ -359,13 +359,18 @@ static inline void vdp_dma_apply_stall(unsigned int stall)
     m68k.cycles += (int)stall;
 }
 
-/* A line interrupt stays pending until the 68000 takes it. Its enable bit only
- * says whether the 68000 sees it: turned on later it comes at once, turned off
- * it goes out (Genesis Plus GX, vdp_reg_w()). A vertical one goes first. */
-static __attribute__((noinline)) void vdp_hint_enable(void)
+/* The line interrupt and the vertical one stay pending until the 68000 takes
+ * them. Their enable bits only say whether it sees them: one turned on with its
+ * interrupt pending lets it in after the next instruction, one turned off takes
+ * it away (Genesis Plus GX, vdp_reg_w()). The vertical one goes first. */
+static __attribute__((noinline)) void vdp_irq_enable(int turned)
 {
-    if (m68k.int_level != 6 << 8)
-        m68k_set_irq(REG0_LINE_INTERRUPT ? 4 : 0);
+    int level = REG1_VBLANK_INTERRUPT && (gwenesis_vdp_status & STATUS_VIRQPENDING) ? 6
+              : REG0_LINE_INTERRUPT && hint_pending ? 4 : 0;
+    if (level == turned)
+        m68k_set_irq_delay(level);
+    else
+        m68k_set_irq(level);
 }
 
 static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int reg, unsigned char value)
@@ -374,7 +379,8 @@ static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int re
     if ((BIT(gwenesis_vdp_regs[0x1], 2)==0) && reg > 0xA)
         return;
 
-    if (reg == 1 && ((value ^ gwenesis_vdp_regs[1]) & 0x40)) LINE_BEGUN();
+    unsigned char changed = gwenesis_vdp_regs[reg] ^ value;
+    if (reg == 1 && (changed & 0x40)) LINE_BEGUN();
     gwenesis_vdp_regs[reg] = value;
     vdpm_log(__FUNCTION__, "reg:%02d <- %02x", reg, value);
 
@@ -398,8 +404,14 @@ static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int re
           hvcounter_latched = 0;
         }
 
-        if (hint_pending)
-            vdp_hint_enable();
+        if ((changed & 0x10) && hint_pending)
+            vdp_irq_enable(4);
+
+        break;
+
+    case 1:
+        if ((changed & 0x20) && (gwenesis_vdp_status & STATUS_VIRQPENDING))
+            vdp_irq_enable(6);
 
         break;
 
@@ -469,6 +481,21 @@ static __attribute__((noinline)) void vdp_fill_busy(int bytes)
 }
 #endif
 
+#ifdef GWENESIS_MCD
+/* When this frame's vertical interrupt comes (68000 clock; 0x7FFFFFFF: it has come).
+ * Its flag goes up in the middle of an instruction. If that one is reading the
+ * status it sees the flag, before the interrupt comes and clears it: a game that
+ * waits for the flag with the interrupt on needs it (Genesis Plus GX: Ex-Mutants,
+ * Tyrant, Marvel Land). */
+int gwenesis_vdp_vint_at = 0x7FFFFFFF;
+#ifdef CPU68K
+#define READ_CYCLES (8 * 7)              /* of the instruction: not known, the shortest */
+#else
+extern int m68k_main_cycles(void);
+#define READ_CYCLES m68k_main_cycles()
+#endif
+#endif
+
 static inline __attribute__((always_inline)) 
 unsigned short status_register_r(void)
 {
@@ -513,6 +540,8 @@ unsigned short status_register_r(void)
 #ifdef GWENESIS_MCD
     if ((int)m68k.cycles < gwenesis_vdp_dma_end)
        status |= STATUS_DMAPROGRESS;
+    if ((int)m68k.cycles + READ_CYCLES >= gwenesis_vdp_vint_at)
+       status |= STATUS_VIRQPENDING;
 #endif
 
     // reading the status clears the pending flag for command words
