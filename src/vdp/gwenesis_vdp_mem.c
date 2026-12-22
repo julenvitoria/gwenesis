@@ -81,6 +81,16 @@ extern unsigned char gwenesis_cram_touched;   // a colour written: gwenesis_vdp_
 #else
 #define CRAM_TOUCHED() ((void)0)
 #endif
+#ifdef GWENESIS_MCD
+/* what the picture gets after the first 860 cycles of a line (a colour, the
+   display off or on) is for the next one, as in Genesis Plus GX, that draws a
+   line before its CPUs run: this one is drawn first */
+extern unsigned char gwenesis_vdp_line_open;  /* gwenesis_vdp_gfx.c */
+void gwenesis_vdp_line_now(void);
+#define LINE_BEGUN() do { if (gwenesis_vdp_line_open && m68k_cycles_master() > system_clock + 860) gwenesis_vdp_line_now(); } while (0)
+#else
+#define LINE_BEGUN() ((void)0)
+#endif
 unsigned char SAT_CACHE[SAT_CACHE_MAX_SIZE];  // Sprite cache
 unsigned char gwenesis_vdp_regs[REG_SIZE];    // Registers
 unsigned short fifo[FIFO_SIZE];               // Fifo
@@ -364,6 +374,7 @@ static inline __attribute__((always_inline)) void gwenesis_vdp_register_w(int re
     if ((BIT(gwenesis_vdp_regs[0x1], 2)==0) && reg > 0xA)
         return;
 
+    if (reg == 1 && ((value ^ gwenesis_vdp_regs[1]) & 0x40)) LINE_BEGUN();
     gwenesis_vdp_regs[reg] = value;
     vdpm_log(__FUNCTION__, "reg:%02d <- %02x", reg, value);
 
@@ -561,6 +572,7 @@ void gwenesis_vdp_dma_fill(unsigned short value)
     } while (--dma_length);
     break;
   case 0x3: // undocumented and buggy, see vdpfifotesting
+    LINE_BEGUN();
     do {
       CRAM[(address_reg & 0x7f) >> 1] = fifo[3];
       CRAM_TOUCHED();
@@ -739,6 +751,7 @@ void gwenesis_vdp_dma_m68k()
         break;
 
       case 0x3: // dest is CRAM
+        LINE_BEGUN();
         do {
           value = FETCH16RAM( src_addr );
           push_fifo(value);
@@ -819,6 +832,7 @@ void gwenesis_vdp_dma_m68k()
         break;
 
       case 0x3: // dest is CRAM
+        LINE_BEGUN();
 
         do {
           value = DMA_READ16(src_addr);
@@ -1200,6 +1214,7 @@ void gwenesis_vdp_write_data_port_16(unsigned int value)
         case 0x7:
             //vdpm_log(__FUNCTION__,"CRAM write : addr:%x increment:%d value:%04x",
              // address_reg, REG15_DMA_INCREMENT, value);
+            LINE_BEGUN();
             CRAM[(address_reg & 0x7f) >> 1] = value;
             CRAM_TOUCHED();
 

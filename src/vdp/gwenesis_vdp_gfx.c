@@ -1793,6 +1793,7 @@ void gwenesis_vdp_gfx_load_state(FILE *file, int ss_version) {
 extern int scan_line;
 unsigned char gwenesis_vdp_lines_wait;      /* a write to the VDP draws the lines that wait */
 static int lines_from;                      /* the first of them */
+unsigned char gwenesis_vdp_line_open;       /* the line of the CPUs is to be drawn, and is not yet */
 
 unsigned int *gwenesis_vdp_queue;
 int gwenesis_vdp_queue_n, gwenesis_vdp_queue_max, gwenesis_vdp_queue_line = -1;
@@ -1846,6 +1847,7 @@ void gwenesis_vdp_line_start(int line)
 {
   if (line == 0) lines_from = 0;
   gwenesis_vdp_lines_wait = 1;
+  gwenesis_vdp_line_open = 1;
 }
 
 /* before a write that cannot wait: the lines above, and this one's scroll */
@@ -1858,15 +1860,27 @@ void gwenesis_vdp_lines_sync(void)
   queue_empty();
 }
 
+/* before a colour, or the display off, that comes when the beam is already in
+ * the line: it is for the next one, and this one is drawn without it. Mortal
+ * Kombat's film changes the palette at every line, with the display off, from
+ * the end of one to the start of the next. */
+void gwenesis_vdp_line_now(void)
+{
+  if (gwenesis_vdp_lines_wait) gwenesis_vdp_lines_sync();
+  gwenesis_vdp_line_open = 0;
+  PROF_ENTER(PROF_VDP);
+  gwenesis_vdp_render_line(scan_line);
+  PROF_LEAVE();
+}
+
 void gwenesis_vdp_line_end(int line)
 {
   if (!gwenesis_vdp_lines_wait) {           /* written to: it cannot wait */
-    PROF_ENTER(PROF_VDP);
-    gwenesis_vdp_render_line(line);
-    PROF_LEAVE();
+    if (gwenesis_vdp_line_open) gwenesis_vdp_line_now();
     lines_from = line + 1;
   }
   gwenesis_vdp_lines_wait = 0;
+  gwenesis_vdp_line_open = 0;
 }
 
 void gwenesis_vdp_lines_end(int height)
