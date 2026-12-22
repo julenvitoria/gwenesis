@@ -47,7 +47,7 @@ __license__ = "GPLv3"
 #define REG12_RS0 (gwenesis_vdp_regs[12] & 0x80) >> 7
 #define REG12_RS1 (gwenesis_vdp_regs[12] & 0x01) >> 0
 #define REG12_MODE_H40 (gwenesis_vdp_regs[12] & 1)
-#define REG13_HSCROLL_ADDRESS (gwenesis_vdp_regs[13] << 10)
+#define REG13_HSCROLL_ADDRESS ((gwenesis_vdp_regs[13] & 0x3F) << 10)
 #define REG15_DMA_INCREMENT gwenesis_vdp_regs[15]
 #define REG16_UNUSED1 ((gwenesis_vdp_regs[16] & 0xc0) >> 6)
 #define REG16_VSCROLL_SIZE ((gwenesis_vdp_regs[16] >> 4) & 3)
