@@ -238,8 +238,8 @@ static int vdp_vc_from_phy_line(int phy_line)
   int vc = phy_line;
   int version_pal = mode_pal;
 
-  if (version_pal && mode_pal && (vc >= 267))
-    vc = phy_line - 58;
+  if (version_pal && mode_pal && (vc > (REG1_PAL ? 0x10A : 0x102)))
+    vc = phy_line - 57;
   else if (version_pal && (mode_pal == 0) && (vc >= 259))
     vc = phy_line - 42;
   else if ((version_pal == 0) && (vc >= 235))
@@ -296,20 +296,14 @@ unsigned short gwenesis_vdp_hvcounter()
 //static inline __attribute__((always_inline))
 bool vblank(void)
 {
-    /* Status-register VBLANK uses the frame loop scan_line (not cycle-ahead VC).
-     * Cycle-ahead VC would set VBLANK one line early on the last active line and
-     * breaks Psygnosis raster engines (Shadow of the Beast II, Formula One). */
-    int vc = vdp_vc_from_phy_line((int)scan_line);
-
     /* GPGX: VBLANK flag forced when display is blanked (reg1 bit 6 clear). */
     if (REG1_DISP_ENABLED == 0)
         return true;
 
-    /* V28 (224 lines): VBLANK at VC 0xE0; V30 (240 lines): at 0xF0 (REG1 M2). */
-    if (REG1_PAL)
-        return ((vc >= 0xF0) && (vc < 0x1FF));
-    else
-        return ((vc >= 0xE0) && (vc < 0x1FF));
+    /* The frame loop sets and clears it, by lines. Not from the V counter: with
+     * the cycles it comes one line early (Shadow of the Beast II, Formula One),
+     * and in PAL it goes back below 0xE0 in the middle of the VBLANK. */
+    return (gwenesis_vdp_status & STATUS_VBLANK) != 0;
 }
 
 /******************************************************************************
