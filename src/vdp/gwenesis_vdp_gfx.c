@@ -273,7 +273,8 @@ static inline uint8_t lut8_normal(unsigned c)
     return c;
 }
 
-void gwenesis_vdp_lut8_clut(unsigned int clut[256])
+/* n: 128, or 256 for the shadows too */
+void gwenesis_vdp_lut8_clut(unsigned int *clut, unsigned int n)
 {
     /* the colours of the picture, not those that the vertical blanking has set
        by now for the next one */
@@ -284,10 +285,11 @@ void gwenesis_vdp_lut8_clut(unsigned int clut[256])
 #define LUT8_RGB(R, G, B) (((unsigned)(R) << 16) | ((unsigned)(G) << 8) | (unsigned)(B))
         clut[c] = high ? LUT8_RGB((7 + r) * 255 / 14, (7 + g) * 255 / 14, (7 + b) * 255 / 14)
                        : LUT8_RGB(r * 255 / 7, g * 255 / 7, b * 255 / 7);
-        clut[c | 0x80] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
+        if (n > 128) clut[c | 0x80] = LUT8_RGB(r * 255 / 14, g * 255 / 14, b * 255 / 14);
 #undef LUT8_RGB
     }
-    clut[LUT8_BLACK] = clut[LUT8_BLACK | 0x80] = 0;
+    clut[LUT8_BLACK] = 0;
+    if (n > 128) clut[LUT8_BLACK | 0x80] = 0;
 }
 
 #ifdef GWENESIS_MCD
