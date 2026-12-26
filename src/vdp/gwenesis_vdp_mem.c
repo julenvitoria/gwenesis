@@ -450,28 +450,35 @@ void gwenesis_vdp_vram_write(unsigned int address, unsigned int value)
 }
 
 #ifdef GWENESIS_MCD
-/* VRAM fill: the bytes are written at once, but the VDP says "DMA busy" for as
- * long as the fill takes. The 68000 is free meanwhile and games wait on that
- * bit: the Japanese Mega-CD BIOS 1.00 clears 64 KB and then uses the Word-RAM
- * that the sub CPU has had time to give back. One byte per access slot: 16/18 a
- * line with the display on, 166/204 blanked (Genesis Plus GX dma_timing). */
+/* VRAM fill and VRAM copy: the bytes are written at once, but the VDP says "DMA
+ * busy" for as long as they take. The 68000 is free meanwhile and games wait on
+ * that bit: the Japanese Mega-CD BIOS 1.00 clears 64 KB and then uses the Word-RAM
+ * that the sub CPU has had time to give back, and Chuck Rock's intro copies 25600
+ * bytes for each drawing, five frames that set its pace. One byte per access slot:
+ * 16/18 a line with the display on, 166/204 blanked; a copy, which reads and
+ * writes, half of that (Genesis Plus GX dma_timing). */
 int gwenesis_vdp_dma_end;                   /* 68000 cycle (frame-relative); <= 0: none */
-static __attribute__((noinline)) void vdp_fill_busy(int bytes)
+
+/* the bytes a line from a cycle on, and for how many lines */
+static int vdp_dma_rate(int at, int *lines)
+{
+  int n = (at / VDP_CYCLES_PER_LINE + (int)screen_height) % (int)lines_per_frame;   /* the frame starts at vblank */
+  int shown = REG1_DISP_ENABLED && n < (int)screen_height;
+
+  *lines = (!REG1_DISP_ENABLED ? 0x10000 : shown ? (int)screen_height : (int)lines_per_frame) - n;
+  return (shown ? (REG12_MODE_H40 ? 18 : 16) : (REG12_MODE_H40 ? 204 : 166)) >> (REG23_DMA_TYPE == 3);
+}
+
+static __attribute__((noinline)) void vdp_dma_busy(int bytes)
 {
   const int line = VDP_CYCLES_PER_LINE;
-  const int blank = REG12_MODE_H40 ? 204 : 166, active = REG12_MODE_H40 ? 18 : 16;
-  int at = (int)m68k.cycles;
+  int at = (int)m68k.cycles, lines, rate;
 
-  while (bytes > 0) {
-    int n = (at / line + (int)screen_height) % (int)lines_per_frame;   /* the frame starts at vblank */
-    int shown = REG1_DISP_ENABLED && n < (int)screen_height;
-    int lines = (!REG1_DISP_ENABLED ? 0x10000 : shown ? (int)screen_height : (int)lines_per_frame) - n;
-    int rate = shown ? active : blank;
-    if (bytes <= lines * rate) { at += bytes * line / rate; break; }
+  while (rate = vdp_dma_rate(at, &lines), bytes > lines * rate) {
     bytes -= lines * rate;
     at += lines * line;
   }
-  gwenesis_vdp_dma_end = at;
+  gwenesis_vdp_dma_end = at + bytes * line / rate;
 }
 #endif
 
@@ -577,7 +584,7 @@ void gwenesis_vdp_dma_fill(unsigned short value)
     dma_length = 0xFFFF;
 
 #ifdef GWENESIS_MCD
-  vdp_fill_busy(dma_length);
+  vdp_dma_busy(dma_length);
 #endif
 
     /*
@@ -927,6 +934,11 @@ void gwenesis_vdp_dma_copy()
     int dma_length = REG19_DMA_LENGTH;
     unsigned short src_addr_low = REG21_DMA_SRCADDR_LOW;
     //vdpm_log(__FUNCTION__,"length:%x src:%x",dma_length,src_addr_low);
+#ifdef GWENESIS_MCD
+    if (dma_length == 0)
+        dma_length = 0x10000;
+    vdp_dma_busy(dma_length);
+#endif
 
     do
     {
